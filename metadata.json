@@ -1,0 +1,6 @@
+{
+  "name": "أفق",
+  "description": "منصة أفق الاجتماعية الموحدة: دردشة فورية، مجتمع، صور، ريلز، مسرح وبث مباشر، فعاليات وسوق، وخصوصية شاملة",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

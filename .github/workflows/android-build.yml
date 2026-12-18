@@ -1,0 +1,222 @@
+name: Android Build (WatsChat)
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build APK & Run Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Robolectric Android runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-16-4.16.1
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
+      - name: Check configured secrets
+        id: check_secrets
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "google_services=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "google_services=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && \
+             [ -n "$STORE_PASSWORD" ] && \
+             [ -n "$KEY_PASSWORD" ]; then
+            echo "release_keys=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_keys=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore Firebase configuration if valid
+        if: steps.check_secrets.outputs.google_services == 'true'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          python3 -c '
+          import json, os, sys
+
+          raw = os.environ["GOOGLE_SERVICES_JSON"].lstrip("\ufeff").strip()
+          try:
+              data = json.loads(raw)
+          except Exception as e:
+              print(f"WARNING: GOOGLE_SERVICES_JSON secret is not valid JSON ({e}); keeping repo app/google-services.json")
+              sys.exit(0)
+
+          package = "com.aistudio.watschat.kxmpzq"
+          matching = [
+              c for c in data.get("client", [])
+              if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == package
+          ]
+          has_android_sha = any(
+              o.get("client_type") == 1 and o.get("android_info", {}).get("certificate_hash")
+              for c in matching for o in c.get("oauth_client", [])
+          )
+          has_web_client = any(
+              o.get("client_type") == 3
+              for c in matching for o in c.get("oauth_client", [])
+          )
+
+          if matching and has_android_sha and has_web_client:
+              os.makedirs("app", exist_ok=True)
+              with open("app/google-services.json", "w") as out:
+                  out.write(raw)
+              proj_id = data.get("project_info", {}).get("project_id", "unknown")
+              print(f"Applied GOOGLE_SERVICES_JSON secret (project_id={proj_id}).")
+              if proj_id != "gen-lang-client-0605609563":
+                  print("WARNING: project_id differs from gen-lang-client-0605609563; ensure Firestore database ID in firebase_applet_config.xml matches this project.")
+          else:
+              proj_id = data.get("project_info", {}).get("project_id", "unknown")
+              pkgs = [
+                  c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                  for c in data.get("client", [])
+              ]
+              reason = (
+                  f"project_id={proj_id}, packages={pkgs}, "
+                  f"package_matched={bool(matching)}, "
+                  f"has_android_sha_client_type_1={has_android_sha}, "
+                  f"has_web_client_type_3={has_web_client}"
+              )
+              if not os.path.exists("app/google-services.json"):
+                  print(f"ERROR: GOOGLE_SERVICES_JSON secret is invalid/incomplete ({reason}) and app/google-services.json is not in repo.")
+                  print("Expected package_name=com.aistudio.watschat.kxmpzq with both client_type 1 (SHA-1: 3abce57167fa35c0c6dee8c63245e17f7b59005d) and client_type 3.")
+                  sys.exit(1)
+              else:
+                  print(f"WARNING: GOOGLE_SERVICES_JSON secret is incomplete ({reason}); keeping repo app/google-services.json.")
+          '
+
+      - name: Validate Firebase configuration
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            echo "ERROR: app/google-services.json is missing"
+            exit 1
+          fi
+
+          python3 -c '
+          import json
+
+          with open("app/google-services.json") as f:
+              data = json.load(f)
+
+          clients = data.get("client", [])
+          package = "com.aistudio.watschat.kxmpzq"
+
+          matching = [
+              c for c in clients
+              if c.get("client_info", {})
+                .get("android_client_info", {})
+                .get("package_name") == package
+          ]
+
+          assert matching, "Android package name does not match"
+
+          web_ids = [
+              c["client_id"]
+              for app in matching
+              for c in app.get("oauth_client", [])
+              if c.get("client_type") == 3
+          ]
+          assert web_ids, "Web OAuth Client ID (client_type 3) is missing"
+
+          android_hashes = [
+              c.get("android_info", {}).get("certificate_hash")
+              for app in matching
+              for c in app.get("oauth_client", [])
+              if c.get("client_type") == 1
+          ]
+          assert any(android_hashes), "Android SHA-1 certificate_hash (client_type 1) is missing"
+
+          print("Firebase configuration validated successfully")
+          '
+
+      - name: Prepare debug keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -alias androiddebugkey \
+                -storepass android \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: Verify default web client ID
+        run: |
+          if grep -R -q --include="*.xml" \
+            "default_web_client_id" app/build; then
+            echo "SUCCESS: default_web_client_id was generated"
+          else
+            echo "ERROR: default_web_client_id was not generated"
+            exit 1
+          fi
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: watschat-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Build Signed Release APK & AAB
+        if: steps.check_secrets.outputs.release_keys == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        run: |
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          ./gradlew --no-build-cache :app:assembleRelease :app:bundleRelease
+
+      - name: Upload Release APK & AAB artifacts
+        if: steps.check_secrets.outputs.release_keys == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: watschat-release-outputs
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+          if-no-files-found: warn

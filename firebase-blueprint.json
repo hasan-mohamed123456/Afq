@@ -1,0 +1,320 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user's private profile with handle, status, phone, and avatar.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Display name" },
+        "email": { "type": "string", "description": "User email (owner-only PII)" },
+        "phoneNumber": { "type": "string", "description": "User verified phone number (owner-only PII)" },
+        "handle": { "type": "string", "description": "Unique lowercase lookup handle" },
+        "about": { "type": "string", "description": "Status bio text" },
+        "photoUrl": { "type": "string", "description": "Optional avatar URL" },
+        "photoBase64": { "type": "string", "description": "Optional compressed JPEG base64 avatar" },
+        "online": { "type": "boolean", "description": "Online presence flag" },
+        "lastSeen": { "type": "string", "format": "date-time", "description": "Server timestamp of last activity" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update" }
+      },
+      "required": ["uid", "displayName", "handle", "about", "online", "lastSeen", "createdAt", "updatedAt"]
+    },
+    "PublicHandle": {
+      "title": "PublicHandle",
+      "description": "Public handle lookup card containing no PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "handle": { "type": "string", "description": "Lowercase handle ID" },
+        "displayName": { "type": "string", "description": "Public display name" },
+        "about": { "type": "string", "description": "Public bio" },
+        "photoUrl": { "type": "string", "description": "Optional public photo URL" },
+        "photoBase64": { "type": "string", "description": "Optional public compressed avatar" },
+        "online": { "type": "boolean", "description": "Public online status" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "handle", "displayName", "about", "online", "createdAt", "updatedAt"]
+    },
+    "Contact": {
+      "title": "Contact",
+      "description": "User's saved contact entry.",
+      "type": "object",
+      "properties": {
+        "contactUid": { "type": "string", "description": "Contact user UID" },
+        "handle": { "type": "string", "description": "Contact handle" },
+        "displayName": { "type": "string", "description": "Contact display name" },
+        "about": { "type": "string", "description": "Contact bio" },
+        "photoUrl": { "type": "string", "description": "Optional avatar URL" },
+        "photoBase64": { "type": "string", "description": "Optional compressed avatar" },
+        "blocked": { "type": "boolean", "description": "Blocked state" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["contactUid", "handle", "displayName", "about", "blocked", "createdAt", "updatedAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Direct, self-notes, group, broadcast channel, or secret chat thread.",
+      "type": "object",
+      "properties": {
+        "chatType": { "type": "string", "enum": ["direct", "self", "group", "channel", "secret"] },
+        "title": { "type": "string", "description": "Group, channel, or self-chat title" },
+        "description": { "type": "string", "description": "Optional group or channel description" },
+        "memberUids": { "type": "array", "description": "List of participant UIDs (max 25)" },
+        "memberNames": { "type": "object", "description": "Map of UID to display name" },
+        "memberPhotos": { "type": "object", "description": "Map of UID to photo URL" },
+        "createdBy": { "type": "string", "description": "Creator UID" },
+        "lastMessageText": { "type": "string", "description": "Latest message preview" },
+        "lastMessageSenderId": { "type": "string", "description": "Sender UID of latest message" },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "sticker", "audio", "poll", "file", "location", "contact", "call", "system", "mood_delayed", "multi_ending", "sequence", "key_locked"] },
+        "lastMessageAt": { "type": "string", "format": "date-time", "description": "Timestamp of latest message" },
+        "unreadCounts": { "type": "object", "description": "Map of UID to unread count" },
+        "pinnedBy": { "type": "array", "description": "UIDs who pinned this chat" },
+        "mutedBy": { "type": "array", "description": "UIDs who muted this chat" },
+        "archivedBy": { "type": "array", "description": "UIDs who archived this chat" },
+        "pinnedMessageId": { "type": "string", "description": "Optional pinned message ID inside thread" },
+        "pinnedMessageText": { "type": "string", "description": "Optional pinned message snippet" },
+        "disappearingSeconds": { "type": "integer", "description": "Auto-destruct message timer in seconds (0 = off)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["chatType", "title", "memberUids", "memberNames", "createdBy", "lastMessageText", "lastMessageSenderId", "lastMessageType", "lastMessageAt", "unreadCounts", "pinnedBy", "mutedBy", "archivedBy", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a chat thread supporting text, images, custom stickers, voice notes, polls, files, locations, and contact cards.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "description": "Parent chat ID" },
+        "senderId": { "type": "string", "description": "Sender UID" },
+        "senderName": { "type": "string", "description": "Sender display name" },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs from parent chat" },
+        "messageType": { "type": "string", "enum": ["text", "image", "sticker", "audio", "poll", "file", "location", "contact", "call", "system", "mood_delayed", "multi_ending", "sequence", "key_locked"] },
+        "text": { "type": "string", "description": "Message body text" },
+        "imageBase64": { "type": "string", "description": "Optional compressed image or sticker base64" },
+        "audioBase64": { "type": "string", "description": "Optional voice note audio base64" },
+        "audioDurationSec": { "type": "integer", "description": "Voice note duration in seconds" },
+        "fileName": { "type": "string", "description": "Attachment filename" },
+        "fileSizeBytes": { "type": "integer", "description": "Attachment byte size" },
+        "pollQuestion": { "type": "string", "description": "Poll question text" },
+        "pollOptions": { "type": "array", "description": "Poll choice labels" },
+        "pollVotes": { "type": "object", "description": "Map of voter UID to selected option index" },
+        "locationLabel": { "type": "string", "description": "Location title or address" },
+        "locationLat": { "type": "number", "description": "Location latitude" },
+        "locationLng": { "type": "number", "description": "Location longitude" },
+        "sharedContactName": { "type": "string", "description": "Shared contact display name" },
+        "sharedContactHandle": { "type": "string", "description": "Shared contact handle" },
+        "forwardedFromName": { "type": "string", "description": "Original sender name if forwarded" },
+        "edited": { "type": "boolean", "description": "Whether message text was edited" },
+        "expiresAtMillis": { "type": "integer", "description": "Optional epoch millis when self-destruct message expires" },
+        "replyToMessageId": { "type": "string", "description": "Optional quoted message ID" },
+        "replyToSenderName": { "type": "string", "description": "Optional quoted sender name" },
+        "replyToText": { "type": "string", "description": "Optional quoted text snippet" },
+        "reactions": { "type": "object", "description": "Map of UID to reaction emoji" },
+        "readBy": { "type": "array", "description": "List of UIDs who read the message" },
+        "starredBy": { "type": "array", "description": "List of UIDs who starred the message" },
+        "deleted": { "type": "boolean", "description": "Soft-delete flag" },
+        "moodCondition": { "type": "string", "description": "Emotional delay prompt before unlocking" },
+        "releaseAtMillis": { "type": "integer", "description": "Optional scheduled unlock epoch millis" },
+        "unlockedBy": { "type": "array", "description": "UIDs who unlocked a mood or key message" },
+        "vaultHiddenBy": { "type": "array", "description": "UIDs for whom message stays in Hidden Vault" },
+        "endingOptions": { "type": "array", "description": "Interactive branch choices for multi-ending message" },
+        "endingOutcomes": { "type": "array", "description": "Secret conclusions for each multi-ending choice" },
+        "chosenEndingIndex": { "type": "integer", "description": "Selected ending branch index" },
+        "chosenEndingBy": { "type": "string", "description": "UID of participant who selected the ending" },
+        "parentThreadId": { "type": "string", "description": "Parent message ID for chat-within-chat sub-threads" },
+        "sequenceSteps": { "type": "array", "description": "Ordered step texts for sequential reveal messages" },
+        "sequenceUnlockedCount": { "type": "integer", "description": "Number of sequence steps currently unlocked" },
+        "lockHint": { "type": "string", "description": "Public hint for key-locked messages" },
+        "lockKeySalt": { "type": "string", "description": "Salt used for SHA-256 secret key verification" },
+        "lockKeyHash": { "type": "string", "description": "Salted SHA-256 secret key hash" },
+        "isUrgentKey": { "type": "boolean", "description": "Bypass Smart Do-Not-Disturb urgency marker" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["chatId", "senderId", "senderName", "memberUids", "messageType", "text", "reactions", "readBy", "starredBy", "deleted", "createdAt", "updatedAt"]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "24-hour text, photo, or video status story shared with selected contacts.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Author UID" },
+        "authorName": { "type": "string", "description": "Author display name" },
+        "authorPhotoUrl": { "type": "string", "description": "Optional author photo URL" },
+        "mediaType": { "type": "string", "enum": ["text", "image", "video"], "description": "Status media kind" },
+        "mediaBase64": { "type": "string", "description": "Optional compressed photo or video thumbnail base64" },
+        "videoUri": { "type": "string", "description": "Optional selected video content URI or URL" },
+        "text": { "type": "string", "description": "Status story text or caption" },
+        "backgroundColorHex": { "type": "string", "description": "Hex background color" },
+        "viewerUids": { "type": "array", "description": "List of UIDs allowed to view" },
+        "seenBy": { "type": "array", "description": "List of UIDs who viewed" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "authorName", "text", "backgroundColorHex", "viewerUids", "seenBy", "createdAt", "updatedAt"]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Voice or video call signaling and log entry.",
+      "type": "object",
+      "properties": {
+        "callerId": { "type": "string", "description": "Caller UID" },
+        "callerName": { "type": "string", "description": "Caller display name" },
+        "receiverId": { "type": "string", "description": "Receiver UID" },
+        "receiverName": { "type": "string", "description": "Receiver display name" },
+        "memberUids": { "type": "array", "description": "Participant UIDs" },
+        "callType": { "type": "string", "enum": ["voice", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "connected", "ended", "missed"] },
+        "durationSeconds": { "type": "integer", "description": "Duration in seconds" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["callerId", "callerName", "receiverId", "receiverName", "memberUids", "callType", "status", "durationSeconds", "createdAt", "updatedAt"]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Unified post supporting Community Feed, Photo/Album Gallery, and Short Reels.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "sectionType": { "type": "string", "enum": ["community", "media", "reel"] },
+        "caption": { "type": "string" },
+        "mediaImagesBase64": { "type": "array" },
+        "videoUri": { "type": "string" },
+        "reelAudioTitle": { "type": "string" },
+        "groupId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "categoryTag": { "type": "string" },
+        "sharedFromTitle": { "type": "string" },
+        "likedBy": { "type": "array" },
+        "reactionCounts": { "type": "object" },
+        "savedBy": { "type": "array" },
+        "commentCount": { "type": "integer" },
+        "shareCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorHandle", "sectionType", "caption", "mediaImagesBase64", "categoryTag", "likedBy", "reactionCounts", "savedBy", "commentCount", "shareCount", "createdAt", "updatedAt"]
+    },
+    "SocialComment": {
+      "title": "SocialComment",
+      "description": "Comment on a SocialPost.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "authorName", "authorHandle", "text", "createdAt", "updatedAt"]
+    },
+    "SocialStory": {
+      "title": "SocialStory",
+      "description": "Unified social story across Community and Media sections.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["text", "image", "video"] },
+        "imageBase64": { "type": "string" },
+        "videoUri": { "type": "string" },
+        "text": { "type": "string" },
+        "backgroundHex": { "type": "string" },
+        "seenBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "mediaType", "text", "backgroundHex", "seenBy", "createdAt", "updatedAt"]
+    },
+    "SocialGroup": {
+      "title": "SocialGroup",
+      "description": "Community group for shared posts and discussions.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "coverHex": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "memberCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "category", "coverHex", "creatorId", "memberUids", "memberCount", "createdAt", "updatedAt"]
+    },
+    "SocialFollow": {
+      "title": "SocialFollow",
+      "description": "Directed follow edge between users.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "followerName": { "type": "string" },
+        "targetName": { "type": "string" },
+        "targetHandle": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerUid", "targetUid", "followerName", "targetName", "targetHandle", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles"
+    },
+    "/handles/{handleId}": {
+      "schema": { "$ref": "#/entities/PublicHandle" },
+      "description": "Public handle lookup cards without PII"
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/Contact" },
+      "description": "User saved contacts"
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "Direct, self, group, channel, and secret chat threads"
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages in a chat thread"
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/StatusUpdate" },
+      "description": "Text, photo, and video status updates visible to viewerUids"
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallRecord" },
+      "description": "Voice and video call history and signaling"
+    },
+    "/social_posts/{postId}": {
+      "schema": { "$ref": "#/entities/SocialPost" },
+      "description": "Unified feed posts, photo albums, and reels"
+    },
+    "/social_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/SocialComment" },
+      "description": "Post comments"
+    },
+    "/social_stories/{storyId}": {
+      "schema": { "$ref": "#/entities/SocialStory" },
+      "description": "Social stories"
+    },
+    "/social_groups/{groupId}": {
+      "schema": { "$ref": "#/entities/SocialGroup" },
+      "description": "Social community groups"
+    },
+    "/social_follows/{edgeId}": {
+      "schema": { "$ref": "#/entities/SocialFollow" },
+      "description": "User follower graph edges"
+    }
+  }
+}
