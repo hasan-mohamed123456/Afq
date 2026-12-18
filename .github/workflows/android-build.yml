@@ -74,6 +74,9 @@ jobs:
           try:
               data = json.loads(raw)
           except Exception as e:
+              if not os.path.exists("app/google-services.json"):
+                  print(f"ERROR: GOOGLE_SERVICES_JSON secret is not valid JSON ({e}) and app/google-services.json is not in repo.")
+                  sys.exit(1)
               print(f"WARNING: GOOGLE_SERVICES_JSON secret is not valid JSON ({e}); keeping repo app/google-services.json")
               sys.exit(0)
 
@@ -123,7 +126,8 @@ jobs:
       - name: Validate Firebase configuration
         run: |
           if [ ! -f app/google-services.json ]; then
-            echo "ERROR: app/google-services.json is missing"
+            echo "ERROR: app/google-services.json is missing."
+            echo "Fix: Push app/google-services.json to GitHub OR add its JSON content as the GOOGLE_SERVICES_JSON secret in GitHub (Settings -> Secrets and variables -> Actions)."
             exit 1
           fi
 
