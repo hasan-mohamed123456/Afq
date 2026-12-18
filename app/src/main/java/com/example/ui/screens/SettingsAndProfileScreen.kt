@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -111,6 +112,9 @@ fun SettingsAndProfileScreen(
     isBusy: Boolean,
     onChangeThemeMode: (ThemeMode) -> Unit,
     onChangeChatWallpaper: (ChatWallpaperPreset) -> Unit = {},
+    hasGlobalWallpaperPhoto: Boolean = false,
+    onPickGlobalWallpaperPhoto: (android.net.Uri) -> Unit = {},
+    onClearGlobalWallpaperPhoto: () -> Unit = {},
     onToggleReadReceipts: (Boolean) -> Unit,
     onToggleEnterToSend: (Boolean) -> Unit,
     onToggleLastSeen: (Boolean) -> Unit = {},
@@ -699,11 +703,49 @@ fun SettingsAndProfileScreen(
     }
 
     if (showWallpaperDialog) {
+        val globalWallpaperPicker = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) {
+                onPickGlobalWallpaperPhoto(uri)
+                showWallpaperDialog = false
+            }
+        }
         AlertDialog(
             onDismissRequest = { showWallpaperDialog = false },
             title = { Text("اختر خلفية الدردشة") },
             text = {
                 Column {
+                    Button(
+                        onClick = {
+                            globalWallpaperPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pick_global_wallpaper_photo_button")
+                    ) {
+                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (hasGlobalWallpaperPhoto) "تغيير صورة الخلفية" else "اختيار خلفية من الصور")
+                    }
+                    if (hasGlobalWallpaperPhoto) {
+                        TextButton(
+                            onClick = {
+                                onClearGlobalWallpaperPhoto()
+                                showWallpaperDialog = false
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("clear_global_wallpaper_photo_button")
+                        ) {
+                            Text("إزالة صورة الخلفية والعودة للألوان", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    HorizontalDivider()
+                    Spacer(modifier = Modifier.height(4.dp))
                     ChatWallpaperPreset.entries.forEach { preset ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -716,7 +758,7 @@ fun SettingsAndProfileScreen(
                                 .padding(vertical = 8.dp)
                         ) {
                             RadioButton(
-                                selected = chatWallpaper == preset,
+                                selected = !hasGlobalWallpaperPhoto && chatWallpaper == preset,
                                 onClick = {
                                     onChangeChatWallpaper(preset)
                                     showWallpaperDialog = false

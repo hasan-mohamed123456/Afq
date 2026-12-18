@@ -347,6 +347,7 @@ private fun AuthenticatedWatsChatShell(
     val isActionBusy by mainViewModel.isActionBusy.collectAsStateWithLifecycle()
     val themeMode by mainViewModel.themeMode.collectAsStateWithLifecycle()
     val chatWallpaper by mainViewModel.chatWallpaper.collectAsStateWithLifecycle()
+    val chatWallpaperPhotos by mainViewModel.chatWallpaperPhotos.collectAsStateWithLifecycle()
     val readReceiptsEnabled by mainViewModel.readReceiptsEnabled.collectAsStateWithLifecycle()
     val enterToSend by mainViewModel.enterToSend.collectAsStateWithLifecycle()
     val lastSeenVisible by mainViewModel.lastSeenVisible.collectAsStateWithLifecycle()
@@ -1351,6 +1352,9 @@ private fun AuthenticatedWatsChatShell(
                             isBusy = isActionBusy,
                             onChangeThemeMode = mainViewModel::setThemeMode,
                             onChangeChatWallpaper = mainViewModel::setChatWallpaper,
+                            hasGlobalWallpaperPhoto = !chatWallpaperPhotos["global"].isNullOrBlank(),
+                            onPickGlobalWallpaperPhoto = { uri -> mainViewModel.setChatWallpaperPhoto(null, uri) },
+                            onClearGlobalWallpaperPhoto = { mainViewModel.clearChatWallpaperPhoto(null) },
                             onToggleReadReceipts = mainViewModel::setReadReceipts,
                             onToggleEnterToSend = mainViewModel::setEnterToSend,
                             onToggleLastSeen = mainViewModel::setLastSeenVisible,
@@ -1447,6 +1451,7 @@ private fun AuthenticatedWatsChatShell(
                             readReceiptsEnabled = readReceiptsEnabled,
                             enterToSend = enterToSend,
                             wallpaperPreset = chatWallpaper,
+                            wallpaperPhotoPath = chatWallpaperPhotos[chatId] ?: chatWallpaperPhotos["global"],
                             contacts = contactsList,
                             availableChats = chatsList.filter { it.id != chatId },
                             customStickers = customStickers,
@@ -1463,6 +1468,8 @@ private fun AuthenticatedWatsChatShell(
                             onSaveWebSocketConfig = mainViewModel::setWebSocketConfig,
                             onAddCustomSticker = mainViewModel::addCustomSticker,
                             onDeleteCustomSticker = mainViewModel::deleteCustomSticker,
+                            onPickWallpaperPhoto = { uri -> mainViewModel.setChatWallpaperPhoto(chatId, uri) },
+                            onClearWallpaperPhoto = { mainViewModel.clearChatWallpaperPhoto(chatId) },
                             onOpenContactChat = { targetContact ->
                                 val p = profile ?: return@ChatDetailScreen
                                 mainViewModel.openDirectChat(p, targetContact) { newChatId ->

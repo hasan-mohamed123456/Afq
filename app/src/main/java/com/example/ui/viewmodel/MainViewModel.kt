@@ -76,6 +76,9 @@ class MainViewModel(
     val chatWallpaper: StateFlow<ChatWallpaperPreset> = themePreferences.chatWallpaper
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), ChatWallpaperPreset.CLASSIC)
 
+    val chatWallpaperPhotos: StateFlow<Map<String, String>> = themePreferences.chatWallpaperPhotos
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyMap())
+
     val readReceiptsEnabled: StateFlow<Boolean> = themePreferences.readReceiptsEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), true)
 
@@ -207,6 +210,28 @@ class MainViewModel(
         viewModelScope.launch {
             themePreferences.setChatWallpaper(preset)
             _events.tryEmit("تم تغيير خلفية الدردشة إلى ${preset.labelAr}")
+        }
+    }
+
+    fun setChatWallpaperPhoto(chatId: String?, uri: android.net.Uri) {
+        val targetKey = chatId?.takeIf { it.isNotBlank() } ?: "global"
+        viewModelScope.launch {
+            themePreferences.saveWallpaperPhotoFromUri(targetKey, uri)
+                .onSuccess {
+                    val scopeLabel = if (targetKey == "global") "لكل المحادثات" else "لهذه المحادثة"
+                    _events.tryEmit("تم تعيين خلفية من الصورة $scopeLabel")
+                }
+                .onFailure {
+                    _events.tryEmit(it.localizedMessage ?: "تعذر حفظ صورة الخلفية")
+                }
+        }
+    }
+
+    fun clearChatWallpaperPhoto(chatId: String?) {
+        val targetKey = chatId?.takeIf { it.isNotBlank() } ?: "global"
+        viewModelScope.launch {
+            themePreferences.clearWallpaperPhoto(targetKey)
+            _events.tryEmit("تمت إزالة صورة الخلفية")
         }
     }
 

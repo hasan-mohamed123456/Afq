@@ -89,6 +89,8 @@ fun RichMessageBody(
     currentUserId: String,
     isPlayingAudio: Boolean,
     audioProgress: Float,
+    audioPlaybackSpeed: Float = 1.0f,
+    onCycleAudioSpeed: () -> Unit = {},
     viewedOnceIds: Set<String> = emptySet(),
     onMarkViewedOnce: (String) -> Unit = {},
     onTogglePlayAudio: () -> Unit,
@@ -169,7 +171,24 @@ fun RichMessageBody(
                     modifier = Modifier
                         .size(164.dp)
                         .padding(vertical = 2.dp)
+                        .testTag("sticker_image_${message.id}")
                 )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .padding(vertical = 2.dp)
+                        .testTag("sticker_fallback_${message.id}")
+                ) {
+                    Text(
+                        text = "✨ ${message.text.ifBlank { "ملصق" }}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
             }
         }
         "audio" -> {
@@ -219,11 +238,46 @@ fun RichMessageBody(
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "🎤 رسالة صوتية • ${formatDuration(message.audioDurationSec)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = watsColors.bubbleTimestamp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "🎤 رسالة صوتية • ${formatDuration(message.audioDurationSec)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = watsColors.bubbleTimestamp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        val speedLabel = when (audioPlaybackSpeed) {
+                            1.5f -> "1.5x"
+                            2.0f -> "2x"
+                            else -> "1x"
+                        }
+                        Surface(
+                            onClick = onCycleAudioSpeed,
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (audioPlaybackSpeed > 1.0f) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                watsColors.onBubble.copy(alpha = 0.08f)
+                            },
+                            modifier = Modifier.testTag("audio_speed_button_${message.id}")
+                        ) {
+                            Text(
+                                text = speedLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (audioPlaybackSpeed > 1.0f) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    watsColors.onBubble.copy(alpha = 0.78f)
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -891,7 +945,10 @@ fun ChatInfoBottomSheet(
     onAddMembers: (List<Contact>) -> Unit,
     onSetDisappearingTimer: (Long) -> Unit,
     onClearChat: () -> Unit,
-    onCopiedInviteLink: () -> Unit
+    onCopiedInviteLink: () -> Unit,
+    hasCustomWallpaperPhoto: Boolean = false,
+    onPickWallpaperPhoto: () -> Unit = {},
+    onClearWallpaperPhoto: () -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -972,6 +1029,39 @@ fun ChatInfoBottomSheet(
                         Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("رابط الدعوة", maxLines = 1)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onPickWallpaperPhoto,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("chat_info_wallpaper_photo_button")
+                ) {
+                    Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (hasCustomWallpaperPhoto) "تغيير خلفية الصورة" else "خلفية من صورة",
+                        maxLines = 1
+                    )
+                }
+                if (hasCustomWallpaperPhoto) {
+                    OutlinedButton(
+                        onClick = onClearWallpaperPhoto,
+                        modifier = Modifier.testTag("chat_info_clear_wallpaper_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.DeleteSweep,
+                            contentDescription = "إزالة خلفية الصورة",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }

@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.isSystemInDarkTheme
 import com.example.data.model.ChatWallpaperPreset
 import androidx.compose.ui.Alignment
@@ -191,6 +192,7 @@ fun UserAvatar(
 fun ChatWallpaperBackground(
     modifier: Modifier = Modifier,
     preset: ChatWallpaperPreset = ChatWallpaperPreset.CLASSIC,
+    customPhotoPath: String? = null,
     content: @Composable () -> Unit
 ) {
     val watsColors = LocalWatsChatColors.current
@@ -199,6 +201,14 @@ fun ChatWallpaperBackground(
         watsColors.chatWallpaper
     } else {
         Color(if (dark) preset.darkColorHex else preset.lightColorHex)
+    }
+    val customBitmap = remember(customPhotoPath) {
+        customPhotoPath?.takeIf { it.isNotBlank() }?.let { path ->
+            runCatching {
+                val f = java.io.File(path)
+                if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null
+            }.getOrNull()
+        }
     }
     val primaryGlow = MaterialTheme.colorScheme.primary.copy(alpha = if (dark) 0.22f else 0.10f)
     val secondaryGlow = MaterialTheme.colorScheme.secondary.copy(alpha = if (dark) 0.18f else 0.08f)
@@ -209,37 +219,54 @@ fun ChatWallpaperBackground(
             .fillMaxSize()
             .background(bgColor)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(primaryGlow, Color.Transparent),
+        if (customBitmap != null) {
+            androidx.compose.foundation.Image(
+                bitmap = customBitmap.asImageBitmap(),
+                contentDescription = "خلفية المحادثة المخصصة",
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (dark) Color.Black.copy(alpha = 0.36f)
+                        else Color.White.copy(alpha = 0.18f)
+                    )
+            )
+        } else {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(primaryGlow, Color.Transparent),
+                        center = Offset(size.width * 0.85f, size.height * 0.14f),
+                        radius = size.maxDimension * 0.52f
+                    ),
                     center = Offset(size.width * 0.85f, size.height * 0.14f),
                     radius = size.maxDimension * 0.52f
-                ),
-                center = Offset(size.width * 0.85f, size.height * 0.14f),
-                radius = size.maxDimension * 0.52f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(secondaryGlow, Color.Transparent),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(secondaryGlow, Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.78f),
+                        radius = size.maxDimension * 0.48f
+                    ),
                     center = Offset(size.width * 0.12f, size.height * 0.78f),
                     radius = size.maxDimension * 0.48f
-                ),
-                center = Offset(size.width * 0.12f, size.height * 0.78f),
-                radius = size.maxDimension * 0.48f
-            )
-            drawLine(
-                color = glassStreak,
-                start = Offset(-size.width * 0.1f, size.height * 0.25f),
-                end = Offset(size.width * 1.1f, size.height * 0.05f),
-                strokeWidth = 64.dp.toPx()
-            )
-            drawLine(
-                color = glassStreak,
-                start = Offset(-size.width * 0.1f, size.height * 0.68f),
-                end = Offset(size.width * 1.1f, size.height * 0.46f),
-                strokeWidth = 42.dp.toPx()
-            )
+                )
+                drawLine(
+                    color = glassStreak,
+                    start = Offset(-size.width * 0.1f, size.height * 0.25f),
+                    end = Offset(size.width * 1.1f, size.height * 0.05f),
+                    strokeWidth = 64.dp.toPx()
+                )
+                drawLine(
+                    color = glassStreak,
+                    start = Offset(-size.width * 0.1f, size.height * 0.68f),
+                    end = Offset(size.width * 1.1f, size.height * 0.46f),
+                    strokeWidth = 42.dp.toPx()
+                )
+            }
         }
         content()
     }
@@ -401,7 +428,13 @@ suspend fun compressAvatarToBase64(context: Context, uri: Uri): String? = withCo
 
 fun decodeBase64ToBitmap(base64: String): Bitmap? {
     return try {
-        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        val cleaned = base64
+            .substringAfter("base64,", base64)
+            .replace("\n", "")
+            .replace("\r", "")
+            .trim()
+        if (cleaned.isEmpty()) return null
+        val bytes = Base64.decode(cleaned, Base64.DEFAULT)
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     } catch (_: Exception) {
         null

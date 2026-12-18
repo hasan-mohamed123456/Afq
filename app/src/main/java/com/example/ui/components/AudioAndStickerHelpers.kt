@@ -124,6 +124,31 @@ class VoiceNotePlayer(
     private val _progress = MutableStateFlow(0f)
     val progress: StateFlow<Float> = _progress.asStateFlow()
 
+    private val _playbackSpeed = MutableStateFlow(1.0f)
+    val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
+
+    fun cyclePlaybackSpeed(): Float {
+        val next = when (_playbackSpeed.value) {
+            1.0f -> 1.5f
+            1.5f -> 2.0f
+            else -> 1.0f
+        }
+        _playbackSpeed.value = next
+        mediaPlayer?.let { applySpeedToPlayer(it, next) }
+        return next
+    }
+
+    private fun applySpeedToPlayer(player: MediaPlayer, speed: Float) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val params = player.playbackParams
+                params.speed = speed
+                player.playbackParams = params
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun togglePlay(messageId: String, audioBase64: String) {
         if (_playingId.value == messageId) {
             stop()
@@ -142,6 +167,7 @@ class VoiceNotePlayer(
                 }
                 start()
             }
+            applySpeedToPlayer(player, _playbackSpeed.value)
             mediaPlayer = player
             _playingId.value = messageId
             _progress.value = 0f
@@ -203,8 +229,9 @@ suspend fun renderStickerToBase64(
     caption: String = ""
 ): String? = withContext(Dispatchers.IO) {
     try {
-        val size = 280
+        val size = 256
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(android.graphics.Color.TRANSPARENT)
         val canvas = Canvas(bmp)
         val parsedBg = try {
             android.graphics.Color.parseColor(bgColorHex)
@@ -213,19 +240,19 @@ suspend fun renderStickerToBase64(
         }
 
         val shapePath = Path().apply {
-            val pad = 16f
+            val pad = 12f
             when (shapeIndex) {
                 0 -> addCircle(size / 2f, size / 2f, (size / 2f) - pad, Path.Direction.CW)
                 1 -> addRoundRect(
                     RectF(pad, pad, size - pad, size - pad),
-                    48f,
-                    48f,
+                    44f,
+                    44f,
                     Path.Direction.CW
                 )
                 2 -> {
                     val cx = size / 2f
                     val cy = size / 2f
-                    val outerR = (size / 2f) - 10f
+                    val outerR = (size / 2f) - 8f
                     val innerR = outerR * 0.78f
                     val points = 12
                     for (i in 0 until points * 2) {
@@ -254,15 +281,16 @@ suspend fun renderStickerToBase64(
             canvas.drawPath(shapePath, bgPaint)
         }
 
-        if (photoBitmap != null) {
+        val validPhoto = photoBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        if (validPhoto != null) {
             canvas.save()
             canvas.clipPath(shapePath)
-            val srcSize = minOf(photoBitmap.width, photoBitmap.height)
-            val left = (photoBitmap.width - srcSize) / 2
-            val top = (photoBitmap.height - srcSize) / 2
+            val srcSize = minOf(validPhoto.width, validPhoto.height)
+            val left = (validPhoto.width - srcSize) / 2
+            val top = (validPhoto.height - srcSize) / 2
             val srcRect = Rect(left, top, left + srcSize, top + srcSize)
-            val dstRect = RectF(16f, 16f, size - 16f, size - 16f)
-            canvas.drawBitmap(photoBitmap, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
+            val dstRect = RectF(12f, 12f, size - 12f, size - 12f)
+            canvas.drawBitmap(validPhoto, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
             canvas.restore()
         }
 
@@ -270,7 +298,7 @@ suspend fun renderStickerToBase64(
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = android.graphics.Color.WHITE
                 style = Paint.Style.STROKE
-                strokeWidth = 8f
+                strokeWidth = 7f
             }
             canvas.drawPath(shapePath, borderPaint)
         }
@@ -282,48 +310,94 @@ suspend fun renderStickerToBase64(
             val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textAlign = Paint.Align.CENTER
                 textSize = when {
-                    photoBitmap != null -> 64f
-                    cleanCaption.isNotEmpty() -> 88f
-                    else -> 124f
+                    validPhoto != null -> 58f
+                    cleanCaption.isNotEmpty() -> 84f
+                    else -> 126f
+                }
+                if (shapeIndex == 3) {
+                    setShadowLayer(8f, 0f, 3f, android.graphics.Color.argb(95, 0, 0, 0))
                 }
             }
-            val ex = if (photoBitmap != null) size - 64f else size / 2f
+            val ex = if (validPhoto != null) size - 58f else size / 2f
             val ey = when {
-                photoBitmap != null -> 86f
-                cleanCaption.isNotEmpty() -> 132f
-                else -> size / 2f + 42f
+                validPhoto != null -> 78f
+                cleanCaption.isNotEmpty() -> 124f
+                else -> size / 2f + 44f
             }
             canvas.drawText(cleanEmoji, ex, ey, emojiPaint)
         }
 
         if (cleanCaption.isNotEmpty()) {
+            val pillLeft = 22f
+            val pillRight = size - 22f
+            val pillTop = size - 68f
+            val pillBottom = size - 18f
             val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.argb(225, 255, 255, 255)
+                color = android.graphics.Color.argb(238, 255, 255, 255)
             }
-            val pillRect = RectF(28f, size - 74f, size - 28f, size - 22f)
+            val pillRect = RectF(pillLeft, pillTop, pillRight, pillBottom)
             canvas.drawRoundRect(pillRect, 24f, 24f, pillPaint)
 
+            if (shapeIndex == 3) {
+                val pillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.argb(60, 15, 23, 42)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                }
+                canvas.drawRoundRect(pillRect, 24f, 24f, pillBorder)
+            }
+
+            val maxTextWidth = (pillRight - pillLeft) - 24f
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.parseColor("#111B21")
+                color = android.graphics.Color.parseColor("#0F172A")
                 textAlign = Paint.Align.CENTER
-                textSize = if (cleanCaption.length > 14) 22f else 28f
+                textSize = 26f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
-            canvas.drawText(cleanCaption, size / 2f, size - 39f, textPaint)
+            while (textPaint.textSize > 14f && textPaint.measureText(cleanCaption) > maxTextWidth) {
+                textPaint.textSize -= 1.5f
+            }
+            val textY = ((pillTop + pillBottom) / 2f) - ((textPaint.descent() + textPaint.ascent()) / 2f)
+            canvas.drawText(cleanCaption, size / 2f, textY, textPaint)
         }
 
-        // Compress as JPEG or PNG under 105KB
-        var quality = 82
+        // Preserve full alpha transparency using PNG first; scale down gently if needed to fit Firestore 120KB limit
+        val maxBase64Len = 112_000
         var encoded: String
-        do {
-            val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            quality -= 12
-        } while (encoded.length > 105_000 && quality >= 30)
+        val outPng = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, outPng)
+        encoded = Base64.encodeToString(outPng.toByteArray(), Base64.NO_WRAP)
+
+        if (encoded.length > maxBase64Len) {
+            val scaleDims = listOf(220, 184, 152, 128)
+            for (dim in scaleDims) {
+                val scaled = Bitmap.createScaledBitmap(bmp, dim, dim, true)
+                val scaledOut = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.PNG, 100, scaledOut)
+                encoded = Base64.encodeToString(scaledOut.toByteArray(), Base64.NO_WRAP)
+                if (scaled !== bmp) scaled.recycle()
+                if (encoded.length <= maxBase64Len) break
+            }
+        }
+
+        // Last-resort JPEG fallback only if an extremely complex photo sticker still exceeds the Firestore limit
+        if (encoded.length > maxBase64Len) {
+            val opaqueBmp = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
+            val opaqueCanvas = Canvas(opaqueBmp)
+            opaqueCanvas.drawColor(android.graphics.Color.WHITE)
+            opaqueCanvas.drawBitmap(bmp, 0f, 0f, null)
+            var quality = 78
+            do {
+                val outJpg = ByteArrayOutputStream()
+                opaqueBmp.compress(Bitmap.CompressFormat.JPEG, quality, outJpg)
+                encoded = Base64.encodeToString(outJpg.toByteArray(), Base64.NO_WRAP)
+                quality -= 12
+            } while (encoded.length > maxBase64Len && quality >= 30)
+            opaqueBmp.recycle()
+        }
 
         bmp.recycle()
-        if (encoded.length <= 115_000) encoded else null
+        if (encoded.length <= 118_000) encoded else null
     } catch (_: Exception) {
         null
     }

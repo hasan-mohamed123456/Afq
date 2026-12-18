@@ -444,6 +444,7 @@ class LocalChatDataSource(
                 !it.pollQuestion.isNullOrBlank() -> "📊 ${it.pollQuestion}"
                 !it.audioBase64.isNullOrBlank() -> "🎤 رسالة صوتية"
                 !it.fileName.isNullOrBlank() -> "📎 ${it.fileName}"
+                it.messageType == "sticker" -> "✨ ملصق"
                 !it.imageBase64.isNullOrBlank() -> "📷 صورة"
                 else -> "رسالة مثبّتة"
             }

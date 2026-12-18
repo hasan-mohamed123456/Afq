@@ -1,6 +1,13 @@
 package com.example.data.preferences
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -43,6 +50,7 @@ class ThemePreferences(context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CHAT_WALLPAPER = stringPreferencesKey("chat_wallpaper")
+        val CHAT_WALLPAPER_FILES_JSON = stringPreferencesKey("chat_wallpaper_files_json")
         val READ_RECEIPTS = booleanPreferencesKey("read_receipts")
         val ENTER_TO_SEND = booleanPreferencesKey("enter_to_send")
         val LAST_SEEN_VISIBLE = booleanPreferencesKey("last_seen_visible")
@@ -80,6 +88,10 @@ class ThemePreferences(context: Context) {
     val chatWallpaper: Flow<ChatWallpaperPreset> = appContext.watsChatDataStore.data.map { prefs ->
         val raw = prefs[Keys.CHAT_WALLPAPER] ?: ChatWallpaperPreset.CLASSIC.name
         ChatWallpaperPreset.entries.firstOrNull { it.name == raw } ?: ChatWallpaperPreset.CLASSIC
+    }
+
+    val chatWallpaperPhotos: Flow<Map<String, String>> = appContext.watsChatDataStore.data.map { prefs ->
+        decodeStringMap(prefs[Keys.CHAT_WALLPAPER_FILES_JSON].orEmpty())
     }
 
     val readReceiptsEnabled: Flow<Boolean> = appContext.watsChatDataStore.data.map { prefs ->
@@ -188,6 +200,73 @@ class ThemePreferences(context: Context) {
     suspend fun setChatWallpaper(preset: ChatWallpaperPreset) {
         appContext.watsChatDataStore.edit { it[Keys.CHAT_WALLPAPER] = preset.name }
     }
+
+    suspend fun saveWallpaperPhotoFromUri(targetKey: String, uri: Uri): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                val safeKey = targetKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "global" }
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@withContext Result.failure(IllegalStateException("تعذر قراءة الصورة المختارة"))
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: return@withContext Result.failure(IllegalStateException("ملف الصورة غير صالح"))
+                val maxDim = 1280f
+                val ratio = minOf(maxDim / decoded.width, maxDim / decoded.height, 1f)
+                val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                val scaled = if (targetW != decoded.width || targetH != decoded.height) {
+                    Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also { decoded.recycle() }
+                } else {
+                    decoded
+                }
+                val dir = File(appContext.filesDir, "wallpapers").apply { mkdirs() }
+                val file = File(dir, "wp_${safeKey}_${System.currentTimeMillis()}.jpg")
+                FileOutputStream(file).use { fos ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+                }
+                scaled.recycle()
+
+                var oldPath: String? = null
+                appContext.watsChatDataStore.edit { prefs ->
+                    val current = decodeStringMap(prefs[Keys.CHAT_WALLPAPER_FILES_JSON].orEmpty()).toMutableMap()
+                    oldPath = current[safeKey]
+                    current[safeKey] = file.absolutePath
+                    prefs[Keys.CHAT_WALLPAPER_FILES_JSON] = encodeStringMap(current)
+                }
+                oldPath?.takeIf { it != file.absolutePath }?.let { runCatching { File(it).delete() } }
+                Result.success(file.absolutePath)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    suspend fun clearWallpaperPhoto(targetKey: String) {
+        val safeKey = targetKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "global" }
+        var oldPath: String? = null
+        appContext.watsChatDataStore.edit { prefs ->
+            val current = decodeStringMap(prefs[Keys.CHAT_WALLPAPER_FILES_JSON].orEmpty()).toMutableMap()
+            oldPath = current.remove(safeKey)
+            prefs[Keys.CHAT_WALLPAPER_FILES_JSON] = encodeStringMap(current)
+        }
+        oldPath?.let { runCatching { File(it).delete() } }
+    }
+
+    private fun decodeStringMap(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { k ->
+                    val v = obj.optString(k)
+                    if (v.isNotBlank()) put(k, v)
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun encodeStringMap(map: Map<String, String>): String =
+        JSONObject(map).toString()
 
     suspend fun setReadReceiptsEnabled(enabled: Boolean) {
         appContext.watsChatDataStore.edit { it[Keys.READ_RECEIPTS] = enabled }

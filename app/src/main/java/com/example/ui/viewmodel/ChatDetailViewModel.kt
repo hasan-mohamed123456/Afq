@@ -49,6 +49,7 @@ class ChatDetailViewModel(
     val isSending: StateFlow<Boolean> = _isSending.asStateFlow()
 
     private val _liveSocketMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val _reactionOverrides = MutableStateFlow<Map<String, Map<String, String>>>(emptyMap())
     private val _typingIndicator = MutableStateFlow<String?>(null)
     val typingIndicator: StateFlow<String?> = _typingIndicator.asStateFlow()
 
@@ -126,10 +127,14 @@ class ChatDetailViewModel(
 
     val messages: StateFlow<UiState<List<ChatMessage>>> = combine(
         repository.observeMessages(currentUserId, chatId),
-        _liveSocketMessages
-    ) { persisted, liveSocket ->
+        _liveSocketMessages,
+        _reactionOverrides
+    ) { persisted, liveSocket, reactionOverrides ->
         val seenIds = persisted.map { it.id }.toHashSet()
-        val merged = persisted + liveSocket.filter { it.id !in seenIds }
+        val merged = (persisted + liveSocket.filter { it.id !in seenIds }).map { msg ->
+            val override = reactionOverrides[msg.id]
+            if (override != null) msg.copy(reactions = override) else msg
+        }
         merged.sortedWith(
             compareBy<ChatMessage> {
                 it.createdAt ?: Timestamp(Long.MAX_VALUE / 1000L, 0)
@@ -517,9 +522,27 @@ class ChatDetailViewModel(
     }
 
     fun toggleReaction(message: ChatMessage, emoji: String) {
+        val currentMap = _reactionOverrides.value[message.id] ?: message.reactions
+        val optimisticMap = currentMap.toMutableMap().apply {
+            if (this[currentUserId] == emoji) remove(currentUserId) else this[currentUserId] = emoji
+        }
+        val effectiveMessage = message.copy(reactions = currentMap)
+        _reactionOverrides.value = _reactionOverrides.value + (message.id to optimisticMap)
+
         viewModelScope.launch {
-            repository.toggleReaction(chatId, message, emoji)
-                .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر إضافة التفاعل") }
+            repository.toggleReaction(chatId, effectiveMessage, emoji)
+                .onSuccess {
+                    // Leave override cleared only once repository emits same/updated state;
+                    // keeping it briefly avoids flicker while Firestore snapshots settle.
+                    delay(450L)
+                    if (_reactionOverrides.value[message.id] == optimisticMap) {
+                        _reactionOverrides.value = _reactionOverrides.value - message.id
+                    }
+                }
+                .onFailure {
+                    _reactionOverrides.value = _reactionOverrides.value - message.id
+                    _events.tryEmit(it.localizedMessage ?: "تعذر حفظ التفاعل")
+                }
         }
     }
 

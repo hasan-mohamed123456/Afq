@@ -16,10 +16,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -116,7 +119,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -173,6 +178,8 @@ import com.example.ui.components.UserAvatar
 import com.example.ui.components.VoiceNotePlayer
 import com.example.ui.components.VoiceNoteRecorder
 import com.example.ui.components.compressUriToBase64
+import com.example.ui.components.decodeBase64ToBitmap
+import com.example.ui.components.decodeUriToBitmap
 import com.example.ui.components.formatDuration
 import com.example.ui.components.formatMessageDayKey
 import com.example.ui.components.formatMessageDayLabel
@@ -195,6 +202,7 @@ fun ChatDetailScreen(
     readReceiptsEnabled: Boolean,
     enterToSend: Boolean,
     wallpaperPreset: ChatWallpaperPreset = ChatWallpaperPreset.CLASSIC,
+    wallpaperPhotoPath: String? = null,
     contacts: List<Contact> = emptyList(),
     availableChats: List<ChatThread> = emptyList(),
     customStickers: List<CustomSticker> = emptyList(),
@@ -211,6 +219,8 @@ fun ChatDetailScreen(
     onSaveWebSocketConfig: (url: String, enabled: Boolean) -> Unit = { _, _ -> },
     onAddCustomSticker: (base64: String, label: String, onSaved: (CustomSticker) -> Unit) -> Unit = { _, _, _ -> },
     onDeleteCustomSticker: (String) -> Unit = {},
+    onPickWallpaperPhoto: (Uri) -> Unit = {},
+    onClearWallpaperPhoto: () -> Unit = {},
     onOpenContactChat: (Contact) -> Unit = {},
     onBack: () -> Unit,
     onStartCall: (receiverUid: String, receiverName: String, callType: String) -> Unit
@@ -283,6 +293,7 @@ fun ChatDetailScreen(
         readReceiptsEnabled = readReceiptsEnabled,
         enterToSend = enterToSend,
         wallpaperPreset = wallpaperPreset,
+        wallpaperPhotoPath = wallpaperPhotoPath,
         contacts = contacts,
         availableChats = availableChats,
         customStickers = customStickers,
@@ -330,6 +341,8 @@ fun ChatDetailScreen(
         },
         onAddCustomSticker = onAddCustomSticker,
         onDeleteCustomSticker = onDeleteCustomSticker,
+        onPickWallpaperPhoto = onPickWallpaperPhoto,
+        onClearWallpaperPhoto = onClearWallpaperPhoto,
         onSendAudio = { chat, audioBase64, durationSec ->
             viewModel.sendAudio(chat, senderDisplayName, audioBase64, durationSec)
         },
@@ -412,6 +425,7 @@ fun ChatDetailContent(
     contacts: List<Contact> = emptyList(),
     availableChats: List<ChatThread> = emptyList(),
     customStickers: List<CustomSticker> = emptyList(),
+    wallpaperPhotoPath: String? = null,
     typingIndicator: String? = null,
     webSocketStatus: WebSocketStatusInfo = WebSocketStatusInfo(),
     webSocketUrl: String = "",
@@ -433,6 +447,8 @@ fun ChatDetailContent(
     onSendSticker: (ChatThread, String, String) -> Unit = { _, _, _ -> },
     onAddCustomSticker: (base64: String, label: String, onSaved: (CustomSticker) -> Unit) -> Unit = { _, _, _ -> },
     onDeleteCustomSticker: (String) -> Unit = {},
+    onPickWallpaperPhoto: (Uri) -> Unit = {},
+    onClearWallpaperPhoto: () -> Unit = {},
     onSendAudio: (ChatThread, String, Long) -> Unit = { _, _, _ -> },
     onSendPoll: (ChatThread, String, List<String>) -> Unit = { _, _, _ -> },
     onVotePoll: (ChatMessage, Int) -> Unit = { _, _ -> },
@@ -482,6 +498,7 @@ fun ChatDetailContent(
     var searchQuery by remember { mutableStateOf("") }
     var searchTypeFilter by remember { mutableStateOf("all") }
     var showFormatBar by remember { mutableStateOf(false) }
+    var showQuickReplies by remember { mutableStateOf(false) }
     var silentSendMode by remember { mutableStateOf(false) }
     var viewOnceSendMode by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
@@ -489,7 +506,31 @@ fun ChatDetailContent(
     var translatingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showEmojiTray by remember { mutableStateOf(false) }
     var showStickerMaker by remember { mutableStateOf(false) }
+    var stickerMakerInitialPhoto by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var showDoodleDialog by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val wallpaperPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onPickWallpaperPhoto(uri)
+        }
+    }
+    val photoToStickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bmp = decodeUriToBitmap(context, uri, 360)
+                if (bmp != null) {
+                    stickerMakerInitialPhoto = bmp
+                    showStickerMaker = true
+                } else {
+                    snackbarHostState.showSnackbar("تعذر فتح الصورة لتحويلها إلى ملصق")
+                }
+            }
+        }
+    }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showPollDialog by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
@@ -514,6 +555,7 @@ fun ChatDetailContent(
     val voicePlayer = remember(context) { VoiceNotePlayer(context, scope) }
     val playingAudioId by voicePlayer.playingId.collectAsStateWithLifecycle()
     val playingAudioProgress by voicePlayer.progress.collectAsStateWithLifecycle()
+    val audioPlaybackSpeed by voicePlayer.playbackSpeed.collectAsStateWithLifecycle()
     var isRecordingAudio by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableLongStateOf(0L) }
 
@@ -653,18 +695,18 @@ fun ChatDetailContent(
                                 isSecret = currentChat?.chatType == "secret",
                                 size = 38.dp
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
                                     text = chatTitle,
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = chatSubtitle,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                                     color = if (!typingIndicator.isNullOrBlank() || webSocketStatus.status == WebSocketStatus.CONNECTED) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
@@ -729,6 +771,7 @@ fun ChatDetailContent(
     ) { innerPadding ->
         ChatWallpaperBackground(
             preset = wallpaperPreset,
+            customPhotoPath = wallpaperPhotoPath,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -1037,6 +1080,8 @@ fun ChatDetailContent(
                                                 memberCount = currentChat?.memberUids?.size ?: 1,
                                                 isPlayingAudio = playingAudioId == msg.id,
                                                 audioProgress = if (playingAudioId == msg.id) playingAudioProgress else 0f,
+                                                audioPlaybackSpeed = audioPlaybackSpeed,
+                                                onCycleAudioSpeed = { voicePlayer.cyclePlaybackSpeed() },
                                                 subThreadCount = subRepliesCount,
                                                 viewedOnceIds = viewedOnceIds,
                                                 onMarkViewedOnce = onMarkViewedOnce,
@@ -1053,7 +1098,10 @@ fun ChatDetailContent(
                                                 onChooseEnding = { optIdx -> onChooseMessageEnding(msg, optIdx) },
                                                 onAdvanceSequence = { onAdvanceMessageSequence(msg) },
                                                 onVerifyKeyUnlock = { entered -> onVerifyAndUnlockKeyMessage(msg, entered) },
-                                                onLongClick = { selectedMessageForMenu = msg }
+                                                onLongClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    selectedMessageForMenu = msg
+                                                }
                                             )
                                         }
                                     }
@@ -1118,6 +1166,53 @@ fun ChatDetailContent(
                     )
                 }
 
+                // One-Tap Smart Quick Replies Strip
+                AnimatedVisibility(
+                    visible = showQuickReplies && !isChannelReadOnly,
+                    enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
+                ) {
+                    val quickReplies = remember(currentChat?.chatType) {
+                        if (currentChat?.chatType == "self") {
+                            listOf("📌 تذكير مهم", "🛒 قائمة مشتريات", "💡 فكرة جديدة", "📝 ملخص اليوم", "🔗 رابط محفوظ")
+                        } else {
+                            listOf("تمام ✅", "شكراً لك 🙏", "أكيد 👍", "لاحقاً ⏳", "سأتصل بك 📞", "جاري المتابعة 🚀")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("quick_replies_strip"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        quickReplies.forEachIndexed { idx, snippet ->
+                            Surface(
+                                onClick = {
+                                    val updated = if (messageText.isBlank()) snippet else "$messageText $snippet"
+                                    messageText = updated
+                                    onComposerChanged(updated)
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                color = watsColors.glassSurface.copy(alpha = 0.94f),
+                                border = BorderStroke(1.dp, watsColors.glassBorder),
+                                modifier = Modifier.testTag("quick_reply_chip_$idx")
+                            ) {
+                                Text(
+                                    text = snippet,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Emoji & Sticker Tray (with built-in Sticker Maker trigger)
                 AnimatedVisibility(visible = showEmojiTray && !isChannelReadOnly) {
                     EmojiAndStickerTray(
@@ -1133,7 +1228,15 @@ fun ChatDetailContent(
                             }
                         },
                         onDeleteCustomSticker = onDeleteCustomSticker,
-                        onOpenStickerMaker = { showStickerMaker = true }
+                        onOpenStickerMaker = {
+                            stickerMakerInitialPhoto = null
+                            showStickerMaker = true
+                        },
+                        onOpenPhotoToSticker = {
+                            photoToStickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
                     )
                 }
 
@@ -1279,110 +1382,215 @@ fun ChatDetailContent(
                                 }
                             }
                         } else {
-                            Surface(
+                            LiquidGlassSurface(
                                 shape = RoundedCornerShape(26.dp),
-                                color = watsColors.glassSurface,
-                                border = BorderStroke(1.dp, watsColors.glassBorder),
-                                shadowElevation = 2.dp,
+                                elevation = 4.dp,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                ) {
-                                    IconButton(
-                                        onClick = { showSmartPicker = true },
-                                        enabled = !isSendingImage && currentChat != null,
-                                        modifier = Modifier.testTag("smart_composer_button")
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    // Row 1: Spacious full-width Arabic/RTL message input row
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.AutoAwesome,
-                                            contentDescription = "المحادثات الذكية",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { showEmojiTray = !showEmojiTray },
-                                        modifier = Modifier.testTag("composer_emoji_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.EmojiEmotions,
-                                            contentDescription = "إيموجي وملصقات",
-                                            tint = if (showEmojiTray) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { showFormatBar = !showFormatBar },
-                                        modifier = Modifier.testTag("composer_format_toggle_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.TextFormat,
-                                            contentDescription = "تنسيق النص والأدوات السريعة",
-                                            tint = if (showFormatBar || silentSendMode || viewOnceSendMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    OutlinedTextField(
-                                        value = messageText,
-                                        onValueChange = {
-                                            messageText = it
-                                            onComposerChanged(it)
-                                        },
-                                        placeholder = { Text(stringResource(R.string.type_message_hint)) },
-                                        maxLines = 4,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = Color.Transparent,
-                                            unfocusedBorderColor = Color.Transparent
-                                        ),
-                                        keyboardOptions = KeyboardOptions(
-                                            imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default
-                                        ),
-                                        keyboardActions = KeyboardActions(
-                                            onSend = {
-                                                if (enterToSend && currentChat != null && messageText.isNotBlank()) {
-                                                    val decorated = buildString {
-                                                        if (silentSendMode) append("🔕 [صامت] ")
-                                                        if (viewOnceSendMode) append("👁️ [مرة واحدة] ")
-                                                        append(messageText.trim())
+                                        IconButton(
+                                            onClick = { showEmojiTray = !showEmojiTray },
+                                            modifier = Modifier.testTag("composer_emoji_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.EmojiEmotions,
+                                                contentDescription = "إيموجي وملصقات",
+                                                tint = if (showEmojiTray) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        OutlinedTextField(
+                                            value = messageText,
+                                            onValueChange = {
+                                                messageText = it
+                                                onComposerChanged(it)
+                                            },
+                                            placeholder = {
+                                                Text(
+                                                    text = stringResource(R.string.type_message_hint),
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                )
+                                            },
+                                            maxLines = 4,
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = Color.Transparent,
+                                                unfocusedBorderColor = Color.Transparent,
+                                                disabledBorderColor = Color.Transparent,
+                                                focusedContainerColor = Color.Transparent,
+                                                unfocusedContainerColor = Color.Transparent,
+                                                disabledContainerColor = Color.Transparent
+                                            ),
+                                            keyboardOptions = KeyboardOptions(
+                                                imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default
+                                            ),
+                                            keyboardActions = KeyboardActions(
+                                                onSend = {
+                                                    if (enterToSend && currentChat != null && messageText.isNotBlank()) {
+                                                        val decorated = buildString {
+                                                            if (silentSendMode) append("🔕 [صامت] ")
+                                                            if (viewOnceSendMode) append("👁️ [مرة واحدة] ")
+                                                            append(messageText.trim())
+                                                        }
+                                                        onSendText(currentChat, decorated)
+                                                        messageText = ""
+                                                        silentSendMode = false
+                                                        viewOnceSendMode = false
                                                     }
-                                                    onSendText(currentChat, decorated)
+                                                }
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("message_composer_input")
+                                        )
+                                        if (messageText.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
                                                     messageText = ""
-                                                    silentSendMode = false
-                                                    viewOnceSendMode = false
+                                                    onComposerChanged("")
+                                                },
+                                                modifier = Modifier.testTag("composer_clear_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "مسح النص",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = onPickImage,
+                                            enabled = !isSendingImage,
+                                            modifier = Modifier.testTag("composer_photo_button")
+                                        ) {
+                                            if (isSendingImage) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PhotoLibrary,
+                                                    contentDescription = "إرسال صورة",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = watsColors.glassBorder.copy(alpha = 0.55f),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+
+                                    // Row 2: Clean Telegram-style quick tools bar
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { showSmartPicker = true },
+                                                enabled = !isSendingImage && currentChat != null,
+                                                modifier = Modifier.testTag("smart_composer_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.AutoAwesome,
+                                                    contentDescription = "المحادثات الذكية",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { showFormatBar = !showFormatBar },
+                                                modifier = Modifier.testTag("composer_format_toggle_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.TextFormat,
+                                                    contentDescription = "تنسيق النص والأدوات السريعة",
+                                                    tint = if (showFormatBar || silentSendMode || viewOnceSendMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { showQuickReplies = !showQuickReplies },
+                                                modifier = Modifier.testTag("composer_quick_replies_toggle_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Bolt,
+                                                    contentDescription = "ردود سريعة جاهزة",
+                                                    tint = if (showQuickReplies) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { showAttachmentSheet = true },
+                                                enabled = !isSendingImage && currentChat != null,
+                                                modifier = Modifier.testTag("composer_attach_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.AttachFile,
+                                                    contentDescription = "إرفاق ملف أو استطلاع أو ملصق",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(end = 6.dp)
+                                        ) {
+                                            if (silentSendMode) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "صامت",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
                                                 }
                                             }
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("message_composer_input")
-                                    )
-                                    IconButton(
-                                        onClick = { showAttachmentSheet = true },
-                                        enabled = !isSendingImage && currentChat != null,
-                                        modifier = Modifier.testTag("composer_attach_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.AttachFile,
-                                            contentDescription = "إرفاق ملف أو استطلاع أو ملصق",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = onPickImage,
-                                        enabled = !isSendingImage,
-                                        modifier = Modifier.testTag("composer_photo_button")
-                                    ) {
-                                        if (isSendingImage) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(18.dp),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                strokeWidth = 2.dp
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Filled.PhotoLibrary,
-                                                contentDescription = "إرسال صورة",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            if (viewOnceSendMode) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "مرة واحدة",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.secondary,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (messageText.length >= 20) {
+                                                Text(
+                                                    text = "${messageText.length} حرف",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.testTag("composer_char_count")
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1480,24 +1688,33 @@ fun ChatDetailContent(
     // Message Long-Press Actions Sheet
     selectedMessageForMenu?.let { msg ->
         ModalBottomSheet(onDismissRequest = { selectedMessageForMenu = null }) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("long_press_reaction_row"),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    QuickReactionEmojis.forEach { emoji ->
+                    QuickReactionEmojis.forEachIndexed { idx, emoji ->
                         val isPicked = msg.reactions[currentUserId] == emoji
                         Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleReaction(msg, emoji)
+                                selectedMessageForMenu = null
+                            },
                             shape = CircleShape,
                             color = if (isPicked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            border = if (isPicked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                             modifier = Modifier
                                 .size(48.dp)
-                                .clickable {
-                                    onToggleReaction(msg, emoji)
-                                    selectedMessageForMenu = null
-                                }
+                                .testTag("quick_reaction_$idx")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(text = emoji, fontSize = 22.sp)
@@ -1597,6 +1814,24 @@ fun ChatDetailContent(
                         }
                     )
                 }
+                if (!msg.deleted && !msg.imageBase64.isNullOrBlank() && msg.messageType != "sticker") {
+                    ListItem(
+                        headlineContent = { Text("تحويل الصورة إلى ملصق ✨") },
+                        leadingContent = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        modifier = Modifier
+                            .clickable {
+                                val bmp = decodeBase64ToBitmap(msg.imageBase64)
+                                selectedMessageForMenu = null
+                                if (bmp != null) {
+                                    stickerMakerInitialPhoto = bmp
+                                    showStickerMaker = true
+                                } else {
+                                    scope.launch { snackbarHostState.showSnackbar("تعذر فتح الصورة لتحويلها إلى ملصق") }
+                                }
+                            }
+                            .testTag("msg_action_convert_to_sticker")
+                    )
+                }
                 if (msg.senderId == currentUserId && !msg.deleted) {
                     ListItem(
                         headlineContent = { Text("حذف لدى الجميع", color = MaterialTheme.colorScheme.error) },
@@ -1643,7 +1878,11 @@ fun ChatDetailContent(
 
     if (showStickerMaker) {
         StickerMakerSheet(
-            onDismiss = { showStickerMaker = false },
+            initialPhotoBitmap = stickerMakerInitialPhoto,
+            onDismiss = {
+                showStickerMaker = false
+                stickerMakerInitialPhoto = null
+            },
             onStickerCreated = { base64, label, sendNow ->
                 onAddCustomSticker(base64, label) {}
                 if (sendNow && currentChat != null) {
@@ -1651,6 +1890,7 @@ fun ChatDetailContent(
                     showEmojiTray = false
                 }
                 showStickerMaker = false
+                stickerMakerInitialPhoto = null
             }
         )
     }
@@ -1735,6 +1975,16 @@ fun ChatDetailContent(
             onClearChat = { onClearChat(currentChat) },
             onCopiedInviteLink = {
                 scope.launch { snackbarHostState.showSnackbar("تم نسخ رابط الدعوة") }
+            },
+            hasCustomWallpaperPhoto = !wallpaperPhotoPath.isNullOrBlank(),
+            onPickWallpaperPhoto = {
+                showChatInfoSheet = false
+                wallpaperPhotoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onClearWallpaperPhoto = {
+                onClearWallpaperPhoto()
             }
         )
     }
@@ -1898,6 +2148,8 @@ private fun MessageBubbleItem(
     memberCount: Int,
     isPlayingAudio: Boolean,
     audioProgress: Float,
+    audioPlaybackSpeed: Float = 1.0f,
+    onCycleAudioSpeed: () -> Unit = {},
     subThreadCount: Int = 0,
     viewedOnceIds: Set<String> = emptySet(),
     onMarkViewedOnce: (String) -> Unit = {},
@@ -1952,8 +2204,10 @@ private fun MessageBubbleItem(
                 .widthIn(max = 316.dp)
                 .combinedClickable(
                     onClick = {},
+                    onDoubleClick = if (!message.deleted) onToggleLike else null,
                     onLongClick = onLongClick
                 )
+                .testTag("message_bubble_${message.id}")
         ) {
             Column(
                 modifier = Modifier.padding(
@@ -2011,6 +2265,8 @@ private fun MessageBubbleItem(
                     currentUserId = currentUserId,
                     isPlayingAudio = isPlayingAudio,
                     audioProgress = audioProgress,
+                    audioPlaybackSpeed = audioPlaybackSpeed,
+                    onCycleAudioSpeed = onCycleAudioSpeed,
                     viewedOnceIds = viewedOnceIds,
                     onMarkViewedOnce = onMarkViewedOnce,
                     onTogglePlayAudio = onTogglePlayAudio,

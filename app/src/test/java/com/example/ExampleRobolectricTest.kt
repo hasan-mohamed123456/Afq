@@ -4,12 +4,14 @@ package com.example
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.Contact
 import com.example.data.model.StatusUpdate
@@ -1400,5 +1402,244 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("quick_one_tap_enter_button").assertExists()
         composeRule.onNodeWithTag("google_sign_in_button").assertExists()
     }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w360dp-h780dp")
+    fun `composer stays wide on narrow arabic phone with quick replies clear button and voice speed`() {
+        val now = com.google.firebase.Timestamp.now()
+        val selfChat = com.example.data.model.ChatThread(
+            id = "self_u_me",
+            chatType = "self",
+            title = "الرسائل المحفوظة",
+            memberUids = listOf("u_me"),
+            memberNames = mapOf("u_me" to "حسن")
+        )
+        val audioMsg = com.example.data.model.ChatMessage(
+            id = "m_audio_1",
+            chatId = selfChat.id,
+            senderId = "u_me",
+            senderName = "حسن",
+            messageType = "audio",
+            audioDurationSec = 3L,
+            createdAt = now
+        )
+
+        composeRule.setContent {
+            WatsChatTheme(darkTheme = false) {
+                com.example.ui.screens.ChatDetailContent(
+                    currentUserId = "u_me",
+                    userProfile = UserProfile(uid = "u_me", displayName = "حسن", handle = "hasan_1"),
+                    chatState = UiState.Success(selfChat),
+                    messagesState = UiState.Success(listOf(audioMsg)),
+                    replyingTo = null,
+                    isSendingImage = false,
+                    readReceiptsEnabled = true,
+                    enterToSend = false,
+                    onBack = {},
+                    onStartCall = { _, _, _ -> },
+                    onMarkRead = { _, _ -> },
+                    onSendText = { _, _ -> },
+                    onPickImage = {},
+                    onSetReplyTarget = {},
+                    onToggleReaction = { _, _ -> },
+                    onToggleStar = {},
+                    onDeleteForEveryone = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Composer input keeps generous width even on 360dp phone alongside all tools
+        val inputBounds = composeRule.onNodeWithTag("message_composer_input")
+            .assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("Composer width was too narrow: ${inputBounds.width}", inputBounds.width >= 150f)
+
+        // All tool tags stay reachable and clickable
+        composeRule.onNodeWithTag("composer_emoji_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer_photo_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("smart_composer_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer_format_toggle_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer_attach_button").assertIsDisplayed()
+
+        // Toggle quick replies strip, tap chip, then clear
+        composeRule.onNodeWithTag("composer_quick_replies_toggle_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_replies_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_reply_chip_0").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer_clear_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer_clear_button").assertDoesNotExist()
+
+        // Voice speed button cycles 1x -> 1.5x -> 2x -> 1x
+        composeRule.onNodeWithTag("audio_speed_button_m_audio_1").assertIsDisplayed()
+        composeRule.onNodeWithText("1x").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_speed_button_m_audio_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1.5x").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_speed_button_m_audio_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2x").assertIsDisplayed()
+    }
+
+    @Test
+    fun `google web oauth fallback triggers on config errors and skips plain cancel`() {
+        assertTrue(com.example.auth.shouldFallbackToGoogleWebOAuth("Developer console error [10]"))
+        assertTrue(com.example.auth.shouldFallbackToGoogleWebOAuth("Error 28444: signature mismatch"))
+        assertTrue(com.example.auth.shouldFallbackToGoogleWebOAuth("No credential available"))
+        assertTrue(!com.example.auth.shouldFallbackToGoogleWebOAuth("User pressed back"))
+        assertTrue(!com.example.auth.shouldFallbackToGoogleWebOAuth(null))
+    }
+
+    @Test
+    fun `renderStickerToBase64 outputs valid transparent png under firestore size limit`() =
+        kotlinx.coroutines.runBlocking {
+            val base64 = com.example.ui.components.renderStickerToBase64(
+                photoBitmap = null,
+                shapeIndex = 3, // transparent sticker
+                bgColorHex = "#1D4ED8",
+                emoji = "🔥",
+                caption = "أفق رائع جداً!"
+            )
+            assertTrue(base64 != null && base64.isNotBlank())
+            assertTrue(base64!!.length <= 118_000)
+
+            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+            // Verify PNG header bytes: 0x89 0x50 0x4E 0x47
+            assertEquals(0x89.toByte(), bytes[0])
+            assertEquals(0x50.toByte(), bytes[1])
+            assertEquals(0x4E.toByte(), bytes[2])
+            assertEquals(0x47.toByte(), bytes[3])
+
+            val decoded = com.example.ui.components.decodeBase64ToBitmap("data:image/png;base64,$base64")
+            assertTrue(decoded != null)
+            assertEquals(0, android.graphics.Color.alpha(decoded!!.getPixel(0, 0)))
+        }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h891dp")
+    fun `sticker fallback renders styled pill instead of blank bubble when image missing`() {
+        val now = com.google.firebase.Timestamp.now()
+        val chat = com.example.data.model.ChatThread(
+            id = "dm_stk",
+            chatType = "direct",
+            memberUids = listOf("u_me", "u_1"),
+            memberNames = mapOf("u_me" to "حسن", "u_1" to "أحمد")
+        )
+        val brokenSticker = com.example.data.model.ChatMessage(
+            id = "m_stk_broken",
+            chatId = chat.id,
+            senderId = "u_me",
+            senderName = "حسن",
+            messageType = "sticker",
+            text = "هلا والله",
+            imageBase64 = "",
+            createdAt = now
+        )
+
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.screens.ChatDetailContent(
+                    currentUserId = "u_me",
+                    userProfile = UserProfile(uid = "u_me", displayName = "حسن", handle = "hasan_1"),
+                    chatState = UiState.Success(chat),
+                    messagesState = UiState.Success(listOf(brokenSticker)),
+                    replyingTo = null,
+                    isSendingImage = false,
+                    readReceiptsEnabled = true,
+                    enterToSend = false,
+                    onBack = {},
+                    onStartCall = { _, _, _ -> },
+                    onMarkRead = { _, _ -> },
+                    onSendText = { _, _ -> },
+                    onPickImage = {},
+                    onSetReplyTarget = {},
+                    onToggleReaction = { _, _ -> },
+                    onToggleStar = {},
+                    onDeleteForEveryone = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sticker_fallback_m_stk_broken", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("✨ هلا والله", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h891dp")
+    fun `chat detail long press reactions photo to sticker and wallpaper photo button work cleanly`() {
+        val now = com.google.firebase.Timestamp.now()
+        val chat = com.example.data.model.ChatThread(
+            id = "dm_react",
+            chatType = "direct",
+            memberUids = listOf("u_me", "u_1"),
+            memberNames = mapOf("u_me" to "حسن", "u_1" to "أحمد")
+        )
+        val msg = com.example.data.model.ChatMessage(
+            id = "m_react_1",
+            chatId = chat.id,
+            senderId = "u_1",
+            senderName = "أحمد",
+            messageType = "text",
+            text = "رسالة للتجربة",
+            createdAt = now
+        )
+        var reactedEmoji: String? = null
+
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.screens.ChatDetailContent(
+                    currentUserId = "u_me",
+                    userProfile = UserProfile(uid = "u_me", displayName = "حسن", handle = "hasan_1"),
+                    chatState = UiState.Success(chat),
+                    messagesState = UiState.Success(listOf(msg)),
+                    replyingTo = null,
+                    isSendingImage = false,
+                    readReceiptsEnabled = true,
+                    enterToSend = false,
+                    onBack = {},
+                    onStartCall = { _, _, _ -> },
+                    onMarkRead = { _, _ -> },
+                    onSendText = { _, _ -> },
+                    onPickImage = {},
+                    onSetReplyTarget = {},
+                    onToggleReaction = { _, emoji -> reactedEmoji = emoji },
+                    onToggleStar = {},
+                    onDeleteForEveryone = {}
+                )
+            }
+        }
+
+        // Long-press message bubble and verify reaction row fires callback immediately
+        composeRule.onNodeWithTag("message_bubble_m_react_1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("long_press_reaction_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_reaction_0").performClick()
+        composeRule.waitForIdle()
+        assertEquals("❤️", reactedEmoji)
+
+        // Open emoji/sticker tray and verify 1-tap photo-to-sticker button
+        composeRule.onNodeWithTag("composer_emoji_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tray_tab_stickers").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("photo_to_sticker_button").assertIsDisplayed()
+        // Close tray
+        composeRule.onNodeWithTag("composer_emoji_button").performClick()
+        composeRule.waitForIdle()
+
+        // Test heart button directly as well
+        reactedEmoji = null
+        composeRule.onNodeWithTag("msg_like_btn_m_react_1").performClick()
+        assertEquals("❤️", reactedEmoji)
+
+        // Open chat info sheet and verify per-chat photo wallpaper button
+        composeRule.onNodeWithTag("chat_header_info_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_info_wallpaper_photo_button").assertIsDisplayed()
+    }
 }
+
 

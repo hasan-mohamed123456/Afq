@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -97,6 +101,8 @@ private val ExtendedEmojis = listOf(
     "🤔", "😭", "🫶", "🌟", "📌", "🎤", "📸", "🚀"
 )
 
+private val BuiltInStickerCache = mutableMapOf<Int, String>()
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EmojiAndStickerTray(
@@ -104,10 +110,13 @@ fun EmojiAndStickerTray(
     onEmojiClick: (String) -> Unit,
     onSendStickerBase64: (base64: String, label: String) -> Unit,
     onDeleteCustomSticker: (String) -> Unit,
-    onOpenStickerMaker: () -> Unit
+    onOpenStickerMaker: () -> Unit,
+    onOpenPhotoToSticker: () -> Unit = onOpenStickerMaker
 ) {
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableIntStateOf(0) }
+    var sendingBuiltInIndex by remember { mutableIntStateOf(-1) }
+    var stickerError by remember { mutableStateOf<String?>(null) }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -196,6 +205,37 @@ fun EmojiAndStickerTray(
                             }
                         }
 
+                        // Pick Photo & Turn Into Sticker Card (1-Tap!)
+                        Surface(
+                            onClick = onOpenPhotoToSticker,
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .size(width = 96.dp, height = 102.dp)
+                                .testTag("photo_to_sticker_button")
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PhotoLibrary,
+                                    contentDescription = "تحويل صورة إلى ملصق",
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "صورة ← ملصق",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+
                         // User Custom Stickers
                         customStickers.forEach { stk ->
                             val bmp = remember(stk.base64) { decodeBase64ToBitmap(stk.base64) }
@@ -203,8 +243,16 @@ fun EmojiAndStickerTray(
                                 modifier = Modifier
                                     .size(width = 96.dp, height = 102.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                    .clickable { onSendStickerBase64(stk.base64, stk.label) }
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                    .clickable {
+                                        stickerError = null
+                                        if (stk.base64.isNotBlank()) {
+                                            onSendStickerBase64(stk.base64, stk.label)
+                                        } else {
+                                            stickerError = "تعذر قراءة هذا الملصق"
+                                        }
+                                    }
+                                    .testTag("custom_sticker_${stk.id}")
                                     .padding(6.dp)
                             ) {
                                 if (bmp != null) {
@@ -212,29 +260,63 @@ fun EmojiAndStickerTray(
                                         bitmap = bmp.asImageBitmap(),
                                         contentDescription = stk.label.ifBlank { "ملصق مخصص" },
                                         contentScale = ContentScale.Fit,
-                                        modifier = Modifier.size(84.dp)
+                                        modifier = Modifier
+                                            .size(84.dp)
+                                            .align(Alignment.Center)
                                     )
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.align(Alignment.Center)
+                                    ) {
+                                        Text("✨", fontSize = 28.sp)
+                                        Text(
+                                            text = stk.label.ifBlank { "ملصق" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
-                                IconButton(
-                                    onClick = { onDeleteCustomSticker(stk.id) },
+                                Box(
+                                    contentAlignment = Alignment.TopEnd,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .size(24.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .clickable { onDeleteCustomSticker(stk.id) }
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "حذف الملصق",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                                        modifier = Modifier.size(22.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "حذف الملصق",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        // Built-in Arabic Stickers
-                        BuiltInArabicStickers.forEach { (emoji, label, hex) ->
+                        // Built-in Arabic Stickers (cached PNG with transparent edges + loading overlay)
+                        BuiltInArabicStickers.forEachIndexed { idx, (emoji, label, hex) ->
+                            val isSendingThis = sendingBuiltInIndex == idx
                             Surface(
                                 onClick = {
+                                    if (sendingBuiltInIndex >= 0) return@Surface
+                                    stickerError = null
+                                    val cached = BuiltInStickerCache[idx]
+                                    if (cached != null) {
+                                        onSendStickerBase64(cached, label)
+                                        return@Surface
+                                    }
+                                    sendingBuiltInIndex = idx
                                     scope.launch {
                                         val rendered = renderStickerToBase64(
                                             photoBitmap = null,
@@ -243,32 +325,64 @@ fun EmojiAndStickerTray(
                                             emoji = emoji,
                                             caption = label
                                         )
+                                        sendingBuiltInIndex = -1
                                         if (rendered != null) {
+                                            BuiltInStickerCache[idx] = rendered
                                             onSendStickerBase64(rendered, label)
+                                        } else {
+                                            stickerError = "تعذر تجهيز الملصق، حاول مجدداً"
                                         }
                                     }
                                 },
                                 shape = RoundedCornerShape(16.dp),
                                 color = parseStickerHex(hex),
-                                modifier = Modifier.size(width = 96.dp, height = 102.dp)
+                                modifier = Modifier
+                                    .size(width = 96.dp, height = 102.dp)
+                                    .testTag("builtin_sticker_$idx")
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(6.dp)
-                                ) {
-                                    Text(text = emoji, fontSize = 34.sp)
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = label,
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center
-                                    )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(6.dp)
+                                    ) {
+                                        Text(text = emoji, fontSize = 34.sp)
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = label,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (isSendingThis) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .background(Color.Black.copy(alpha = 0.35f))
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+                    stickerError?.let { err ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
                     }
                 }
             }
@@ -279,19 +393,21 @@ fun EmojiAndStickerTray(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StickerMakerSheet(
+    initialPhotoBitmap: Bitmap? = null,
     onDismiss: () -> Unit,
     onStickerCreated: (base64: String, label: String, sendNow: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var photoBitmap by remember(initialPhotoBitmap) { mutableStateOf<Bitmap?>(initialPhotoBitmap) }
     var shapeIndex by remember { mutableIntStateOf(0) }
     var selectedHex by remember { mutableStateOf(StickerPaletteColors.first()) }
-    var selectedEmoji by remember { mutableStateOf("😂") }
-    var caption by remember { mutableStateOf("هلا والله") }
+    var selectedEmoji by remember { mutableStateOf(if (initialPhotoBitmap != null) "" else "😂") }
+    var caption by remember { mutableStateOf(if (initialPhotoBitmap != null) "" else "هلا والله") }
     var previewBase64 by remember { mutableStateOf<String?>(null) }
     var isRendering by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -304,6 +420,7 @@ fun StickerMakerSheet(
     }
 
     LaunchedEffect(photoBitmap, shapeIndex, selectedHex, selectedEmoji, caption) {
+        errorMessage = null
         previewBase64 = renderStickerToBase64(
             photoBitmap = photoBitmap,
             shapeIndex = shapeIndex,
@@ -329,13 +446,31 @@ fun StickerMakerSheet(
                 fontWeight = FontWeight.Bold
             )
 
-            // Live Rendered Sticker Preview
+            // Live Rendered Sticker Preview (with subtle transparency checkerboard)
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.size(164.dp)
+                modifier = Modifier
+                    .size(164.dp)
+                    .testTag("sticker_maker_preview")
             ) {
                 Box(contentAlignment = Alignment.Center) {
+                    val checkerLight = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+                    val checkerDark = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val cell = 14.dp.toPx()
+                        val cols = (size.width / cell).toInt() + 1
+                        val rows = (size.height / cell).toInt() + 1
+                        for (r in 0 until rows) {
+                            for (c in 0 until cols) {
+                                drawRect(
+                                    color = if ((r + c) % 2 == 0) checkerLight else checkerDark,
+                                    topLeft = Offset(c * cell, r * cell),
+                                    size = Size(cell, cell)
+                                )
+                            }
+                        }
+                    }
                     val bmp = remember(previewBase64) {
                         previewBase64?.let { decodeBase64ToBitmap(it) }
                     }
@@ -397,7 +532,7 @@ fun StickerMakerSheet(
                 }
             }
 
-            // Background Palette
+            // Background Palette (48dp accessible touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -405,17 +540,24 @@ fun StickerMakerSheet(
                 StickerPaletteColors.forEach { hex ->
                     val selected = selectedHex == hex
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(parseStickerHex(hex))
-                            .border(
-                                width = if (selected) 3.dp else 0.dp,
-                                color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                shape = CircleShape
-                            )
                             .clickable { selectedHex = hex }
-                    )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(parseStickerHex(hex))
+                                .border(
+                                    width = if (selected) 3.dp else 0.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                        )
+                    }
                 }
             }
 
@@ -457,12 +599,23 @@ fun StickerMakerSheet(
                     .testTag("sticker_caption_input")
             )
 
+            errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
                     onClick = {
+                        errorMessage = null
                         isRendering = true
                         scope.launch {
                             val b64 = previewBase64 ?: renderStickerToBase64(
@@ -471,6 +624,8 @@ fun StickerMakerSheet(
                             isRendering = false
                             if (b64 != null) {
                                 onStickerCreated(b64, caption.ifBlank { selectedEmoji }, false)
+                            } else {
+                                errorMessage = "تعذر حفظ الملصق، جرّب صورة أصغر أو شكلاً آخر"
                             }
                         }
                     },
@@ -487,6 +642,7 @@ fun StickerMakerSheet(
                 }
                 Button(
                     onClick = {
+                        errorMessage = null
                         isRendering = true
                         scope.launch {
                             val b64 = previewBase64 ?: renderStickerToBase64(
@@ -495,6 +651,8 @@ fun StickerMakerSheet(
                             isRendering = false
                             if (b64 != null) {
                                 onStickerCreated(b64, caption.ifBlank { selectedEmoji }, true)
+                            } else {
+                                errorMessage = "تعذر إنشاء الملصق، جرّب صورة أصغر أو شكلاً آخر"
                             }
                         }
                     },
