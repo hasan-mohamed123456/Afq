@@ -21,7 +21,9 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
@@ -74,6 +76,23 @@ fun getAppSigningSha1(context: Context): String? = try {
     null
 }
 
+fun isFirebaseAvailable(context: Context): Boolean = try {
+    FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
+} catch (_: Exception) {
+    false
+}
+
+fun safeFirebaseAuth(context: Context): FirebaseAuth? {
+    if (!isFirebaseAvailable(context)) return null
+    return try {
+        Firebase.auth
+    } catch (_: Exception) {
+        null
+    }
+}
+
+fun safeCurrentUser(context: Context): FirebaseUser? = safeFirebaseAuth(context)?.currentUser
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -81,16 +100,11 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ): Job? {
-    val isFirebaseReady = try {
-        FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
-    } catch (_: Exception) {
-        false
-    }
-    if (!isFirebaseReady) {
+    val auth = safeFirebaseAuth(context) ?: run {
         onUnauthenticated()
         return null
     }
-    if (Firebase.auth.currentUser != null) {
+    if (auth.currentUser != null) {
         onAuthSuccess()
         return null
     }
@@ -115,7 +129,7 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -137,12 +151,16 @@ fun onGoogleSignInClicked(
     onAuthCancelled: (String?) -> Unit = {},
     pendingAutoSignInJob: Job? = null
 ) {
+    val auth = safeFirebaseAuth(context) ?: run {
+        onAuthError("خدمة المصادقة السحابية غير متاحة في هذه النسخة، يمكنك استخدام الدخول الفوري.")
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("تعذر فتح نافذة تسجيل الدخول من هذا السياق")
         return
     }
     val clientId = resolveDefaultWebClientId(context) ?: run {
-        onAuthError("إعدادات تسجيل الدخول عبر Google غير مكتملة")
+        onAuthError("إعدادات تسجيل الدخول عبر Google غير مكتملة — استخدم الدخول الفوري بضغطة واحدة.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -168,7 +186,7 @@ fun onGoogleSignInClicked(
             }
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
                 onAuthError("نوع بيانات الاعتماد غير متوقع")
@@ -232,7 +250,12 @@ fun signOut(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                try {
+                    FirebaseApp.getInstance()
+                    Firebase.auth.signOut()
+                } catch (e: Exception) {
+                    Log.w("Auth", "Firebase signOut skipped: ${e.message}")
+                }
                 onSignOutComplete()
             }
         }
@@ -287,6 +310,8 @@ suspend fun requestPhoneOtp(
     e164PhoneNumber: String,
     resendToken: PhoneAuthProvider.ForceResendingToken? = null
 ): PhoneVerificationResult {
+    val auth = safeFirebaseAuth(context)
+        ?: return PhoneVerificationResult.Error("خدمة التحقق عبر الهاتف غير متاحة في هذه النسخة، يمكنك استخدام الدخول الفوري.")
     val activity = context.findActivity()
         ?: return PhoneVerificationResult.Error("تعذر بدء التحقق من الهاتف من هذا السياق")
     if (!isValidE164Phone(e164PhoneNumber)) {
@@ -318,7 +343,7 @@ suspend fun requestPhoneOtp(
             }
         }
 
-        val builder = PhoneAuthOptions.newBuilder(Firebase.auth)
+        val builder = PhoneAuthOptions.newBuilder(auth)
             .setPhoneNumber(e164PhoneNumber)
             .setTimeout(60L, TimeUnit.SECONDS)
             .setActivity(activity)
@@ -343,8 +368,14 @@ suspend fun verifyPhoneOtp(verificationId: String, smsCode: String): Result<Unit
         return Result.failure(IllegalArgumentException("أدخل رمز التحقق المكوّن من 6 أرقام"))
     }
     return try {
+        val auth = try {
+            FirebaseApp.getInstance()
+            Firebase.auth
+        } catch (_: Exception) {
+            return Result.failure(IllegalStateException("خدمة التحقق السحابي غير متاحة في هذه النسخة"))
+        }
         val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
-        Firebase.auth.signInWithCredential(credential).await()
+        auth.signInWithCredential(credential).await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -355,7 +386,13 @@ suspend fun verifyPhoneOtp(verificationId: String, smsCode: String): Result<Unit
 
 suspend fun signInWithPhoneCredential(credential: PhoneAuthCredential): Result<Unit> {
     return try {
-        Firebase.auth.signInWithCredential(credential).await()
+        val auth = try {
+            FirebaseApp.getInstance()
+            Firebase.auth
+        } catch (_: Exception) {
+            return Result.failure(IllegalStateException("خدمة التحقق السحابي غير متاحة في هذه النسخة"))
+        }
+        auth.signInWithCredential(credential).await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -432,9 +469,15 @@ enum class SocialAuthProvider(
 
 suspend fun checkPendingOAuthSignIn(): Result<Boolean> {
     return try {
-        val pendingTask = Firebase.auth.pendingAuthResult ?: return Result.success(false)
+        val auth = try {
+            FirebaseApp.getInstance()
+            Firebase.auth
+        } catch (_: Exception) {
+            return Result.success(false)
+        }
+        val pendingTask = auth.pendingAuthResult ?: return Result.success(false)
         pendingTask.await()
-        Result.success(Firebase.auth.currentUser != null)
+        Result.success(auth.currentUser != null)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -451,6 +494,10 @@ fun signInWithSocialProvider(
     scope: CoroutineScope,
     pendingAutoSignInJob: Job? = null
 ) {
+    val auth = safeFirebaseAuth(context) ?: run {
+        onAuthError("خدمة المصادقة عبر ${provider.displayNameAr} غير مفعّلة في هذه النسخة، يمكنك استخدام الدخول الفوري.")
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("تعذر فتح نافذة تسجيل الدخول عبر ${provider.displayNameAr} من هذا السياق")
         return
@@ -458,7 +505,6 @@ fun signInWithSocialProvider(
     scope.launch {
         try {
             pendingAutoSignInJob?.cancelAndJoin()
-            val auth = Firebase.auth
             val pending = auth.pendingAuthResult
             if (pending != null) {
                 pending.await()

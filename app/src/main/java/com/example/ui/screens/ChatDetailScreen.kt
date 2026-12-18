@@ -11,9 +11,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -1054,8 +1061,14 @@ fun ChatDetailContent(
 
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = showScrollToBottom && searchQuery.isBlank(),
-                                    enter = fadeIn(),
-                                    exit = fadeOut(),
+                                    enter = scaleIn(
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        ),
+                                        initialScale = 0.75f
+                                    ) + fadeIn(tween(180)),
+                                    exit = scaleOut(tween(160), targetScale = 0.75f) + fadeOut(tween(140)),
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
                                         .padding(12.dp)
@@ -1377,68 +1390,83 @@ fun ChatDetailContent(
 
                             Spacer(modifier = Modifier.width(6.dp))
 
-                            if (messageText.isNotBlank()) {
-                                Surface(
-                                    onClick = {
-                                        if (currentChat != null) {
-                                            val decorated = buildString {
-                                                if (silentSendMode) append("🔕 [صامت] ")
-                                                if (viewOnceSendMode) append("👁️ [مرة واحدة] ")
-                                                append(messageText.trim())
+                            AnimatedContent(
+                                targetState = messageText.isNotBlank(),
+                                transitionSpec = {
+                                    (scaleIn(
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        ),
+                                        initialScale = 0.72f
+                                    ) + fadeIn(tween(160))) togetherWith
+                                        (scaleOut(tween(120), targetScale = 0.72f) + fadeOut(tween(110)))
+                                },
+                                label = "sendOrRecordAnim"
+                            ) { hasText ->
+                                if (hasText) {
+                                    Surface(
+                                        onClick = {
+                                            if (currentChat != null) {
+                                                val decorated = buildString {
+                                                    if (silentSendMode) append("🔕 [صامت] ")
+                                                    if (viewOnceSendMode) append("👁️ [مرة واحدة] ")
+                                                    append(messageText.trim())
+                                                }
+                                                onSendText(currentChat, decorated)
+                                                messageText = ""
+                                                silentSendMode = false
+                                                viewOnceSendMode = false
                                             }
-                                            onSendText(currentChat, decorated)
-                                            messageText = ""
-                                            silentSendMode = false
-                                            viewOnceSendMode = false
+                                        },
+                                        enabled = currentChat != null,
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        shadowElevation = 3.dp,
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .testTag("send_message_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = "إرسال",
+                                                tint = Color.White
+                                            )
                                         }
-                                    },
-                                    enabled = currentChat != null,
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    shadowElevation = 3.dp,
-                                    modifier = Modifier
-                                        .size(50.dp)
-                                        .testTag("send_message_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Send,
-                                            contentDescription = "إرسال",
-                                            tint = Color.White
-                                        )
                                     }
-                                }
-                            } else {
-                                Surface(
-                                    onClick = {
-                                        val granted = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (granted) {
-                                            if (voiceRecorder.startRecording()) {
-                                                isRecordingAudio = true
+                                } else {
+                                    Surface(
+                                        onClick = {
+                                            val granted = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) {
+                                                if (voiceRecorder.startRecording()) {
+                                                    isRecordingAudio = true
+                                                } else {
+                                                    scope.launch { snackbarHostState.showSnackbar("تعذر بدء تسجيل الصوت على هذا الجهاز") }
+                                                }
                                             } else {
-                                                scope.launch { snackbarHostState.showSnackbar("تعذر بدء تسجيل الصوت على هذا الجهاز") }
+                                                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                             }
-                                        } else {
-                                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        },
+                                        enabled = currentChat != null,
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shadowElevation = 3.dp,
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .testTag("record_audio_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Mic,
+                                                contentDescription = "تسجيل رسالة صوتية",
+                                                tint = Color.White
+                                            )
                                         }
-                                    },
-                                    enabled = currentChat != null,
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shadowElevation = 3.dp,
-                                    modifier = Modifier
-                                        .size(50.dp)
-                                        .testTag("record_audio_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Mic,
-                                            contentDescription = "تسجيل رسالة صوتية",
-                                            tint = Color.White
-                                        )
                                     }
                                 }
                             }

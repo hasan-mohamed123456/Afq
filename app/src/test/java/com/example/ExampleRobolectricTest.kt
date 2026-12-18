@@ -1327,4 +1327,78 @@ class ExampleRobolectricTest {
         assertTrue(savedPrivacy != null)
         assertTrue(savedPrivacy?.protectCallIp == true)
     }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h891dp")
+    fun `auth screen one-tap instant entry enters immediately with zero required fields`() {
+        var enteredProfile: UserProfile? = null
+        var registeredProfile: UserProfile? = null
+
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.auth.AuthScreen(
+                    savedAccounts = emptyList(),
+                    onAuthSuccess = {},
+                    onRegisterAccount = { profile, _ ->
+                        registeredProfile = profile
+                        Result.success(profile)
+                    },
+                    onInstantRegister = { enteredProfile = it }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_one_tap_enter_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(registeredProfile != null)
+        assertEquals(registeredProfile?.uid, enteredProfile?.uid)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h891dp")
+    fun `chats list screen triggers telegram drawer button and error retry cleanly`() {
+        var drawerOpened = false
+        var retried = false
+
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.screens.ChatsListScreen(
+                    currentUserId = "u_me",
+                    userProfileState = UiState.Success(UserProfile(uid = "u_me", displayName = "حسن", handle = "hasan")),
+                    chatsState = UiState.Error("تعذر الاتصال مؤقتاً"),
+                    onOpenChat = {},
+                    onOpenSelfChat = {},
+                    onOpenNewChatSheet = {},
+                    onOpenNewGroupSheet = {},
+                    onOpenSettings = {},
+                    onTogglePin = {},
+                    onToggleMute = {},
+                    onToggleArchive = {},
+                    onOpenDrawer = { drawerOpened = true },
+                    onRetry = { retried = true }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("telegram_drawer_button").performClick()
+        composeRule.onNodeWithTag("chats_retry_button").performClick()
+        assertTrue(drawerOpened)
+        assertTrue(retried)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h891dp")
+    fun `root app launches safely without firebase crash and shows one-tap entry`() {
+        composeRule.setContent {
+            com.example.ui.WatsChatRootApp()
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_one_tap_enter_button").assertExists()
+        composeRule.onNodeWithTag("google_sign_in_button").assertExists()
+    }
 }
+

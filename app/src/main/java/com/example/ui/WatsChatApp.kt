@@ -2,6 +2,8 @@ package com.example.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,21 +37,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Collections
@@ -57,15 +66,24 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -104,7 +122,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
 import com.example.auth.onGoogleSignInClicked
+import com.example.auth.safeCurrentUser
+import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOut
+import com.example.ui.components.UserAvatar
 import com.example.data.firebase.ChatDataSource
 import com.example.data.firebase.WatsChatRepository
 import com.example.data.local.LocalChatDataSource
@@ -193,13 +214,18 @@ fun WatsChatRootApp() {
     val scope = rememberCoroutineScope()
 
     WatsChatTheme(darkTheme = darkTheme) {
-        var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-        DisposableEffect(Unit) {
-            val listener = FirebaseAuth.AuthStateListener { auth ->
-                currentUser = auth.currentUser
+        val firebaseAuth = remember(context) { safeFirebaseAuth(context) }
+        var currentUser by remember(firebaseAuth) { mutableStateOf(firebaseAuth?.currentUser) }
+        DisposableEffect(firebaseAuth) {
+            if (firebaseAuth != null) {
+                val listener = FirebaseAuth.AuthStateListener { auth ->
+                    currentUser = auth.currentUser
+                }
+                firebaseAuth.addAuthStateListener(listener)
+                onDispose { firebaseAuth.removeAuthStateListener(listener) }
+            } else {
+                onDispose { }
             }
-            Firebase.auth.addAuthStateListener(listener)
-            onDispose { Firebase.auth.removeAuthStateListener(listener) }
         }
 
         when {
@@ -228,7 +254,7 @@ fun WatsChatRootApp() {
                     initialMode = AuthMode.SIGN_IN,
                     savedAccounts = savedAccounts,
                     onAuthSuccess = {
-                        currentUser = Firebase.auth.currentUser
+                        currentUser = safeCurrentUser(context)
                     },
                     onSignInWithCredentials = { identifier, password ->
                         themePreferences.signInWithAccount(identifier, password)
@@ -263,8 +289,23 @@ private fun AuthenticatedWatsChatShell(
 
     val dataSource: ChatDataSource = remember(currentUserId, localSessionProfile == null) {
         if (localSessionProfile == null) {
-            val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
-            WatsChatRepository(db = db, themePreferences = themePreferences)
+            val db = runCatching {
+                FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+            }.getOrNull()
+            if (db != null) {
+                WatsChatRepository(db = db, themePreferences = themePreferences)
+            } else {
+                LocalChatDataSource(
+                    context = context,
+                    themePreferences = themePreferences,
+                    initialProfile = UserProfile(
+                        id = currentUserId,
+                        uid = currentUserId,
+                        displayName = "عضو أفق",
+                        online = true
+                    )
+                )
+            }
         } else {
             LocalChatDataSource(
                 context = context,
@@ -423,6 +464,210 @@ private fun AuthenticatedWatsChatShell(
         else -> 7
     }
 
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val isDarkActive = when (themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = isTopLevelRoute,
+        drawerContent = {
+            ModalDrawerSheet(
+                modifier = Modifier
+                    .widthIn(max = 310.dp)
+                    .testTag("telegram_drawer_sheet")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    // Telegram-style Drawer Hero Header
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.colorScheme.secondary
+                                    )
+                                )
+                            )
+                            .windowInsetsPadding(WindowInsets.statusBars)
+                            .padding(horizontal = 18.dp, vertical = 18.dp)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                UserAvatar(
+                                    name = profile?.displayName ?: localSessionProfile?.displayName ?: "عضو أفق",
+                                    photoUrl = profile?.photoUrl ?: localSessionProfile?.photoUrl,
+                                    photoBase64 = profile?.photoBase64 ?: localSessionProfile?.photoBase64,
+                                    size = 64.dp
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val nextMode = if (isDarkActive) ThemeMode.LIGHT else ThemeMode.DARK
+                                        mainViewModel.setThemeMode(nextMode)
+                                    },
+                                    modifier = Modifier.testTag("drawer_theme_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDarkActive) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                        contentDescription = "تبديل المظهر الفاتح والداكن",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = profile?.displayName?.ifBlank { "عضو أفق" } ?: localSessionProfile?.displayName ?: "عضو أفق",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            val subtitle = profile?.phoneNumber?.takeIf { it.isNotBlank() }
+                                ?: profile?.handle?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                ?: localSessionProfile?.handle?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                ?: "حساب أفق الفوري"
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    NavigationDrawerItem(
+                        label = { Text("مجموعة جديدة") },
+                        icon = { Icon(Icons.Filled.GroupAdd, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            newChatInitialMode = NewChatMode.GROUP
+                            showNewChatSheet = true
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("قناة بث جديدة") },
+                        icon = { Icon(Icons.Filled.Campaign, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            newChatInitialMode = NewChatMode.CHANNEL
+                            showNewChatSheet = true
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("محادثة سرية مشفّرة") },
+                        icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            newChatInitialMode = NewChatMode.SECRET
+                            showNewChatSheet = true
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    NavigationDrawerItem(
+                        label = { Text("جهات الاتصال") },
+                        icon = { Icon(Icons.Filled.Contacts, contentDescription = null) },
+                        selected = currentRoute == Routes.CHATS_HUB && chatHubSubTab == 1,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            chatHubSubTab = 1
+                            navigateTopSection(Routes.CHATS_HUB)
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("المكالمات") },
+                        icon = { Icon(Icons.Filled.Call, contentDescription = null) },
+                        selected = currentRoute == Routes.CHATS_HUB && chatHubSubTab == 3,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            chatHubSubTab = 3
+                            navigateTopSection(Routes.CHATS_HUB)
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("الرسائل المحفوظة") },
+                        icon = { Icon(Icons.Filled.Bookmark, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            val p = profile ?: localSessionProfile ?: return@NavigationDrawerItem
+                            mainViewModel.openSelfChat(p) { chatId ->
+                                navController.navigate(Routes.chatDetail(chatId))
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    NavigationDrawerItem(
+                        label = { Text("الروبوتات والتطبيقات المصغرة") },
+                        icon = { Icon(Icons.Filled.SmartToy, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showMiniAppsGlobal = true
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("المجتمع والمنشورات") },
+                        icon = { Icon(Icons.Filled.Public, contentDescription = null) },
+                        selected = currentRoute == Routes.COMMUNITY,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            navigateTopSection(Routes.COMMUNITY)
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("الريلز والوسائط") },
+                        icon = { Icon(Icons.Filled.VideoLibrary, contentDescription = null) },
+                        selected = currentRoute == Routes.REELS,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            navigateTopSection(Routes.REELS)
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("الإعدادات والخصوصية") },
+                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        selected = currentRoute == Routes.SETTINGS,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            navController.navigate(Routes.SETTINGS)
+                        },
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp)
+                            .testTag("drawer_settings_item")
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    ) {
     LiquidGlassBackdrop {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 680.dp
@@ -711,7 +956,12 @@ private fun AuthenticatedWatsChatShell(
                                         },
                                         onTogglePin = mainViewModel::toggleChatPin,
                                         onToggleMute = mainViewModel::toggleChatMute,
-                                        onToggleArchive = mainViewModel::toggleChatArchive
+                                        onToggleArchive = mainViewModel::toggleChatArchive,
+                                        onOpenDrawer = {
+                                            scope.launch { drawerState.open() }
+                                        },
+                                        isCloudBacked = mainViewModel.isCloudBacked,
+                                        onRetry = mainViewModel::retryInitialization
                                     )
 
                                     1 -> ContactsScreen(
@@ -1230,6 +1480,7 @@ private fun AuthenticatedWatsChatShell(
             }
         }
         }
+    }
     }
 
     if (showNewChatSheet) {

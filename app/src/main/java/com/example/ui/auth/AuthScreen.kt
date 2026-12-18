@@ -3,7 +3,22 @@ package com.example.ui.auth
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +52,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Lock
@@ -74,6 +90,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -236,7 +253,18 @@ fun AuthScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Sleek Brand Header
+            val infiniteTransition = rememberInfiniteTransition(label = "authHeroPulse")
+            val badgePulse by infiniteTransition.animateFloat(
+                initialValue = 1f,
+                targetValue = 1.07f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1600, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "authBadgePulse"
+            )
+
+            // Sleek Telegram-style Brand Header
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(top = 6.dp)
@@ -247,16 +275,27 @@ fun AuthScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(52.dp)
+                            .graphicsLayer {
+                                scaleX = badgePulse
+                                scaleY = badgePulse
+                            }
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.colorScheme.secondary
+                                    )
+                                )
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.ChatBubble,
                             contentDescription = stringResource(R.string.app_name),
                             tint = Color.White,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
@@ -264,7 +303,7 @@ fun AuthScreen(
                         text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
 
@@ -279,11 +318,7 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (authMode == AuthMode.SIGN_IN) {
-                        "سجّل الدخول برقم هاتفك وكلمة المرور أو عبر Google"
-                    } else {
-                        "أنشئ حساباً جديداً خلال ثوانٍ وابدأ المراسلة الفورية"
-                    },
+                    text = "دخول فوري بضغطة واحدة، أو عبر Google، أو بحسابك الشخصي",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -296,8 +331,8 @@ fun AuthScreen(
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 2.dp,
-                shadowElevation = 4.dp,
-                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 6.dp,
+                shape = RoundedCornerShape(26.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -308,6 +343,145 @@ fun AuthScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (verificationId == null) {
+                        // One-Tap Instant Entry + Google Sign-In Hero Strip
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val activeAutoJob = autoSignInJob
+                                        autoSignInJob = null
+                                        errorMessage = null
+                                        infoMessage = null
+                                        isSigningIn = true
+                                        scope.launch {
+                                            activeAutoJob?.cancel()
+                                            val existing = savedAccounts.firstOrNull()
+                                            if (existing != null) {
+                                                isSigningIn = false
+                                                onInstantRegister(existing)
+                                            } else {
+                                                val localUid = "local_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                                                val quickName = fullName.trim().ifBlank { "عضو أفق" }.take(80)
+                                                val quickHandle = "ofuq_${localUid.takeLast(5)}"
+                                                val quickProfile = UserProfile(
+                                                    id = localUid,
+                                                    uid = localUid,
+                                                    displayName = quickName,
+                                                    handle = quickHandle,
+                                                    about = "مرحباً! أستخدم أفق",
+                                                    photoBase64 = avatarBase64,
+                                                    online = true
+                                                )
+                                                val res = onRegisterAccount(quickProfile, "ofuq_quick_${localUid.takeLast(6)}")
+                                                isSigningIn = false
+                                                val resolved = res.getOrElse { quickProfile }
+                                                onInstantRegister(resolved)
+                                            }
+                                        }
+                                    },
+                                    enabled = !isSigningIn,
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .testTag("quick_one_tap_enter_button")
+                                ) {
+                                    Icon(Icons.Filled.Bolt, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = savedAccounts.firstOrNull()?.let {
+                                                "دخول فوري بضغطة واحدة (${it.displayName})"
+                                            } ?: "دخول فوري بضغطة واحدة",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val activeAutoJob = autoSignInJob
+                                        autoSignInJob = null
+                                        errorMessage = null
+                                        infoMessage = null
+                                        isSigningIn = true
+                                        val pendingPhone = normalizePhoneToE164(selectedCountryCode, phoneInput)
+                                            .takeIf { isValidE164Phone(it) }
+                                        scope.launch {
+                                            if (authMode == AuthMode.SIGN_UP &&
+                                                (fullName.isNotBlank() || pendingPhone != null || avatarBase64 != null)
+                                            ) {
+                                                onSavePendingRegistration(
+                                                    fullName.trim().ifBlank { pendingPhone ?: "مستخدم أفق" },
+                                                    pendingPhone,
+                                                    avatarBase64
+                                                )
+                                            }
+                                            onGoogleSignInClicked(
+                                                context = context,
+                                                credentialManager = credentialManager,
+                                                onAuthSuccess = {
+                                                    isSigningIn = false
+                                                    onAuthSuccess()
+                                                },
+                                                onAuthError = { msg ->
+                                                    isSigningIn = false
+                                                    errorMessage = msg
+                                                },
+                                                scope = scope,
+                                                onAuthCancelled = { diag ->
+                                                    isSigningIn = false
+                                                    errorMessage = buildString {
+                                                        append("تم إلغاء الدخول عبر Google. يمكنك استخدام الدخول الفوري أو حسابك.")
+                                                        if (!diag.isNullOrBlank()) {
+                                                            append("\n\n")
+                                                            append(diag)
+                                                        }
+                                                    }
+                                                },
+                                                pendingAutoSignInJob = activeAutoJob
+                                            )
+                                        }
+                                    },
+                                    enabled = !isSigningIn,
+                                    shape = RoundedCornerShape(22.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("google_sign_in_button")
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.ic_social_google),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = stringResource(R.string.sign_in_with_google),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
                         // Segmented Mode Toggle: Sign In vs Create Account
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -347,7 +521,30 @@ fun AuthScreen(
                             }
                         }
 
-                        if (authMode == AuthMode.SIGN_IN) {
+                        AnimatedContent(
+                            targetState = authMode,
+                            transitionSpec = {
+                                val forward = targetState == AuthMode.SIGN_UP
+                                (slideInHorizontally(
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioLowBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    ),
+                                    initialOffsetX = { if (forward) (it * 0.25f).toInt() else -(it * 0.25f).toInt() }
+                                ) + fadeIn(tween(220))) togetherWith
+                                    (slideOutHorizontally(
+                                        animationSpec = tween(180),
+                                        targetOffsetX = { if (forward) -(it * 0.18f).toInt() else (it * 0.18f).toInt() }
+                                    ) + fadeOut(tween(150)))
+                            },
+                            label = "authModeAnim"
+                        ) { activeAuthMode ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                        if (activeAuthMode == AuthMode.SIGN_IN) {
                             // Saved accounts quick-select strip
                             if (savedAccounts.isNotEmpty()) {
                                 Column(
@@ -887,6 +1084,8 @@ fun AuthScreen(
                                 Text("لديك حساب بالفعل؟ سجّل الدخول")
                             }
                         }
+                            }
+                        }
                     } else {
                         // Step 2: Enter 6-digit OTP code
                         Row(
@@ -1039,11 +1238,7 @@ fun AuthScreen(
                     ) {
                         HorizontalDivider(modifier = Modifier.weight(1f))
                         Text(
-                            text = if (authMode == AuthMode.SIGN_UP) {
-                                "  أو أنشئ حساباً سريعاً عبر  "
-                            } else {
-                                "  أو سجّل الدخول عبر  "
-                            },
+                            text = "  أو عبر منصات أخرى  ",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1087,71 +1282,6 @@ fun AuthScreen(
                                 )
                             }
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val activeAutoJob = autoSignInJob
-                            autoSignInJob = null
-                            errorMessage = null
-                            infoMessage = null
-                            isSigningIn = true
-                            val pendingPhone = normalizePhoneToE164(selectedCountryCode, phoneInput)
-                                .takeIf { isValidE164Phone(it) }
-                            scope.launch {
-                                if (authMode == AuthMode.SIGN_UP &&
-                                    (fullName.isNotBlank() || pendingPhone != null || avatarBase64 != null)
-                                ) {
-                                    onSavePendingRegistration(
-                                        fullName.trim().ifBlank { pendingPhone ?: "مستخدم أفق" },
-                                        pendingPhone,
-                                        avatarBase64
-                                    )
-                                }
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    onAuthSuccess = {
-                                        isSigningIn = false
-                                        onAuthSuccess()
-                                    },
-                                    onAuthError = { msg ->
-                                        isSigningIn = false
-                                        errorMessage = msg
-                                    },
-                                    scope = scope,
-                                    onAuthCancelled = { diag ->
-                                        isSigningIn = false
-                                        errorMessage = buildString {
-                                            append("تم إلغاء الدخول عبر Google. يمكنك تسجيل الدخول أو إنشاء حساب أعلاه.")
-                                            if (!diag.isNullOrBlank()) {
-                                                append("\n\n")
-                                                append(diag)
-                                            }
-                                        }
-                                    },
-                                    pendingAutoSignInJob = activeAutoJob
-                                )
-                            }
-                        },
-                        enabled = !isSigningIn,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("google_sign_in_button")
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_social_google),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = stringResource(R.string.sign_in_with_google),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
 
                     // Additional OAuth social login / sign-up providers

@@ -1,5 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -259,13 +268,37 @@ fun SocialCommunityScreen(
             }
         }
 
-        when (selectedSubTab) {
+        AnimatedContent(
+            targetState = selectedSubTab,
+            transitionSpec = {
+                val forward = targetState > initialState
+                (slideInHorizontally(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    initialOffsetX = { if (forward) (it * 0.25f).toInt() else -(it * 0.25f).toInt() }
+                ) + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally(
+                        animationSpec = tween(180),
+                        targetOffsetX = { if (forward) -(it * 0.18f).toInt() else (it * 0.18f).toInt() }
+                    ) + fadeOut(tween(150)))
+            },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            label = "communitySubTabAnim"
+        ) { activeSubTab ->
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+        when (activeSubTab) {
             0 -> {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 680.dp)
-                        .align(Alignment.CenterHorizontally),
+                        .widthIn(max = 680.dp),
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -488,7 +521,9 @@ fun SocialCommunityScreen(
                                 onOpenShare = { sharingPost = it },
                                 onToggleSave = onToggleSave,
                                 onDeletePost = onDeletePost,
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .animateItem()
                             )
                         }
                     }
@@ -499,8 +534,7 @@ fun SocialCommunityScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 680.dp)
-                        .align(Alignment.CenterHorizontally),
+                        .widthIn(max = 680.dp),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -643,8 +677,7 @@ fun SocialCommunityScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 680.dp)
-                        .align(Alignment.CenterHorizontally),
+                        .widthIn(max = 680.dp),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -742,6 +775,8 @@ fun SocialCommunityScreen(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

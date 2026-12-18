@@ -519,7 +519,9 @@ fun SocialProfileScreen(
                         onOpenShare = { sharingPost = it },
                         onToggleSave = onToggleSave,
                         onDeletePost = onDeletePost,
-                        modifier = Modifier.padding(horizontal = 16.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .animateItem()
                     )
                 }
             }

@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -174,13 +182,32 @@ fun MediaGalleryScreen(
             }
         }
 
-        if (isGridView) {
+        AnimatedContent(
+            targetState = isGridView,
+            transitionSpec = {
+                (scaleIn(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    initialScale = 0.95f
+                ) + fadeIn(tween(220))) togetherWith fadeOut(tween(150))
+            },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            label = "mediaViewModeAnim"
+        ) { gridActive ->
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+        if (gridActive) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 760.dp)
-                    .align(Alignment.CenterHorizontally),
+                    .widthIn(max = 760.dp),
                 contentPadding = PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -207,6 +234,7 @@ fun MediaGalleryScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .clickable { inspectingPost = post }
+                            .animateItem()
                     ) {
                         if (bmp != null) {
                             Image(
@@ -267,8 +295,7 @@ fun MediaGalleryScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 680.dp)
-                    .align(Alignment.CenterHorizontally),
+                    .widthIn(max = 680.dp),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -342,10 +369,14 @@ fun MediaGalleryScreen(
                             onOpenShare = { sharingPost = it },
                             onToggleSave = onToggleSave,
                             onDeletePost = onDeletePost,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .animateItem()
                         )
                     }
                 }
+            }
+        }
             }
         }
     }

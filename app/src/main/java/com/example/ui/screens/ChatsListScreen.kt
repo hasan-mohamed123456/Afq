@@ -1,6 +1,16 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -32,10 +42,12 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Unarchive
@@ -106,7 +118,10 @@ fun ChatsListScreen(
     onOpenSettings: () -> Unit,
     onTogglePin: (ChatThread) -> Unit,
     onToggleMute: (ChatThread) -> Unit,
-    onToggleArchive: (ChatThread) -> Unit
+    onToggleArchive: (ChatThread) -> Unit,
+    onOpenDrawer: () -> Unit = {},
+    isCloudBacked: Boolean = false,
+    onRetry: () -> Unit = {}
 ) {
     val watsColors = LocalWatsChatColors.current
     var searchExpanded by remember { mutableStateOf(false) }
@@ -116,6 +131,16 @@ fun ChatsListScreen(
     var selectedChatForActions by remember { mutableStateOf<ChatThread?>(null) }
 
     val profile = (userProfileState as? UiState.Success)?.data
+    val statusPulseTransition = rememberInfiniteTransition(label = "telegramLivePulse")
+    val liveDotAlpha by statusPulseTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "liveDotAlpha"
+    )
 
     Column(modifier = Modifier.fillMaxSize()) {
         LiquidGlassSurface(
@@ -128,10 +153,20 @@ fun ChatsListScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                IconButton(
+                    onClick = onOpenDrawer,
+                    modifier = Modifier.testTag("telegram_drawer_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Menu,
+                        contentDescription = "القائمة الجانبية",
+                        tint = watsColors.onTopBar
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.app_name),
@@ -139,11 +174,24 @@ fun ChatsListScreen(
                         fontWeight = FontWeight.ExtraBold,
                         color = watsColors.onTopBar
                     )
-                    Text(
-                        text = "مساحة المراسلة الزجاجية",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = liveDotAlpha)
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isCloudBacked) "متصل الآن • مزامنة سحابية" else "متصل الآن • وضع فوري سريع",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
@@ -246,7 +294,11 @@ fun ChatsListScreen(
             }
         }
 
-        AnimatedVisibility(visible = searchExpanded) {
+        AnimatedVisibility(
+            visible = searchExpanded,
+            enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+            exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+        ) {
             LiquidGlassSurface(
                 shape = RoundedCornerShape(24.dp),
                 elevation = 4.dp,
@@ -275,7 +327,11 @@ fun ChatsListScreen(
             }
         }
 
-        // Liquid Glass Folder Filter Capsules
+        // Telegram-style Folder Tabs with Unread Counters
+        val allChatsList = (chatsState as? UiState.Success)?.data.orEmpty()
+        val unreadCountTotal = remember(allChatsList, currentUserId) {
+            allChatsList.count { currentUserId !in it.archivedBy && it.unreadCountFor(currentUserId) > 0 }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -285,9 +341,11 @@ fun ChatsListScreen(
         ) {
             ChatFilter.entries.forEach { filter ->
                 val isSelected = selectedFilter == filter
+                val filterBadge = if (filter == ChatFilter.UNREAD) unreadCountTotal else 0
                 LiquidGlassSubMenuPill(
                     label = filter.labelAr,
                     selected = isSelected,
+                    badgeCount = filterBadge,
                     onClick = { selectedFilter = filter },
                     testTag = "filter_chip_${filter.name.lowercase()}"
                 )
@@ -381,17 +439,30 @@ fun ChatsListScreen(
                 }
             }
             is UiState.Error -> {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(24.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Text(
                         text = chatsState.message,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center
                     )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Button(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("chats_retry_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("إعادة المحاولة")
+                    }
                 }
             }
             is UiState.Success -> {
