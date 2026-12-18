@@ -1,4 +1,4 @@
-name: Android Build (WatsChat)
+name: Android Build (Ofuq)
 
 on:
   push:
@@ -24,6 +24,13 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
 
       - name: Cache Robolectric Android runtime
         uses: actions/cache@v4
@@ -84,16 +91,17 @@ jobs:
               for c in matching for o in c.get("oauth_client", [])
           )
 
-          if matching and has_android_sha and has_web_client:
+          expected_proj = "gen-lang-client-0652305160"
+          proj_id = data.get("project_info", {}).get("project_id", "unknown")
+
+          if matching and has_android_sha and has_web_client and (proj_id == expected_proj or not os.path.exists("app/google-services.json")):
               os.makedirs("app", exist_ok=True)
               with open("app/google-services.json", "w") as out:
                   out.write(raw)
-              proj_id = data.get("project_info", {}).get("project_id", "unknown")
               print(f"Applied GOOGLE_SERVICES_JSON secret (project_id={proj_id}).")
-              if proj_id != "gen-lang-client-0605609563":
-                  print("WARNING: project_id differs from gen-lang-client-0605609563; ensure Firestore database ID in firebase_applet_config.xml matches this project.")
+              if proj_id != expected_proj:
+                  print(f"WARNING: project_id differs from {expected_proj}; ensure Firestore database ID in firebase_applet_config.xml matches this project.")
           else:
-              proj_id = data.get("project_info", {}).get("project_id", "unknown")
               pkgs = [
                   c.get("client_info", {}).get("android_client_info", {}).get("package_name")
                   for c in data.get("client", [])
@@ -106,10 +114,10 @@ jobs:
               )
               if not os.path.exists("app/google-services.json"):
                   print(f"ERROR: GOOGLE_SERVICES_JSON secret is invalid/incomplete ({reason}) and app/google-services.json is not in repo.")
-                  print("Expected package_name=com.aistudio.watschat.kxmpzq with both client_type 1 (SHA-1: 3abce57167fa35c0c6dee8c63245e17f7b59005d) and client_type 3.")
+                  print("Expected package_name=com.aistudio.watschat.kxmpzq with both client_type 1 (SHA-1: 65b95bbe7035da052ab190e1fb142d242af80088) and client_type 3.")
                   sys.exit(1)
               else:
-                  print(f"WARNING: GOOGLE_SERVICES_JSON secret is incomplete ({reason}); keeping repo app/google-services.json.")
+                  print(f"WARNING: GOOGLE_SERVICES_JSON secret is stale/incomplete ({reason}); keeping repo app/google-services.json.")
           '
 
       - name: Validate Firebase configuration
@@ -180,6 +188,9 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest
 
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug
+
       - name: Verify default web client ID
         run: |
           if grep -R -q --include="*.xml" \
@@ -190,13 +201,10 @@ jobs:
             exit 1
           fi
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug
-
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: watschat-debug-apk
+          name: ofuq-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
