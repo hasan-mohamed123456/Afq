@@ -126,9 +126,9 @@ jobs:
       - name: Validate Firebase configuration
         run: |
           if [ ! -f app/google-services.json ]; then
-            echo "ERROR: app/google-services.json is missing."
-            echo "Fix: Push app/google-services.json to GitHub OR add its JSON content as the GOOGLE_SERVICES_JSON secret in GitHub (Settings -> Secrets and variables -> Actions)."
-            exit 1
+            echo "WARNING: app/google-services.json is missing and GOOGLE_SERVICES_JSON secret is not configured."
+            echo "Proceeding with googleServices.missing.passthrough=true. To enable Firebase/Google Sign-In in CI builds, add GOOGLE_SERVICES_JSON in GitHub Settings -> Secrets and variables -> Actions."
+            exit 0
           fi
 
           python3 -c '
@@ -197,6 +197,10 @@ jobs:
 
       - name: Verify default web client ID
         run: |
+          if [ ! -f app/google-services.json ]; then
+            echo "SKIPPED: app/google-services.json not present; skipping default_web_client_id check."
+            exit 0
+          fi
           if grep -R -q --include="*.xml" \
             "default_web_client_id" app/build; then
             echo "SUCCESS: default_web_client_id was generated"

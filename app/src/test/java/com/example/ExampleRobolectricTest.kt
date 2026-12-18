@@ -49,10 +49,13 @@ class ExampleRobolectricTest {
     fun `firebase config strings are present and valid`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbId = context.getString(R.string.firestore_database_id)
-        val webClientId = context.getString(R.string.default_web_client_id)
+        val webClientResId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
 
         assertTrue(dbId.isNotBlank())
-        assertTrue(webClientId.endsWith(".apps.googleusercontent.com"))
+        if (webClientResId != 0) {
+            val webClientId = context.getString(webClientResId)
+            assertTrue(webClientId.endsWith(".apps.googleusercontent.com"))
+        }
     }
 
     @Test
