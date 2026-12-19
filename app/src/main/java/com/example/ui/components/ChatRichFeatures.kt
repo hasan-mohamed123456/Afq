@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CheckCircle
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GroupAdd
-import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
@@ -616,7 +616,7 @@ fun AttachmentOptionsSheet(
                 AttachmentTile(Icons.Filled.AutoAwesome, "صانع ملصق", Color(0xFF7C3AED), "attach_sticker_tile") {
                     onDismiss(); onOpenStickerMaker()
                 }
-                AttachmentTile(Icons.Filled.InsertDriveFile, "ملف", Color(0xFF2563EB), "attach_file_tile") {
+                AttachmentTile(Icons.AutoMirrored.Filled.InsertDriveFile, "ملف", Color(0xFF2563EB), "attach_file_tile") {
                     onDismiss(); onPickFile()
                 }
             }

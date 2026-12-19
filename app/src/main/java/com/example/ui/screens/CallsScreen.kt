@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
@@ -45,8 +47,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.ScreenShare
-import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.AlertDialog
@@ -398,7 +398,7 @@ fun ActiveCallDialog(
     }
 
     val rtcManager = remember(call.id, usesWebRtc) {
-        if (usesWebRtc && observeCallSignals != null && sendCallSignal != null) {
+        if (usesWebRtc) {
             runCatching {
                 WebRtcCallManager(
                     context = context,
@@ -744,7 +744,7 @@ fun ActiveCallDialog(
                                 .testTag("call_screen_share_toggle")
                         ) {
                             Icon(
-                                imageVector = if (screenSharing) Icons.Filled.StopScreenShare else Icons.Filled.ScreenShare,
+                                imageVector = if (screenSharing) Icons.AutoMirrored.Filled.StopScreenShare else Icons.AutoMirrored.Filled.ScreenShare,
                                 contentDescription = if (screenSharing) "إيقاف مشاركة الشاشة" else "مشاركة الشاشة والصوت",
                                 tint = Color.White
                             )

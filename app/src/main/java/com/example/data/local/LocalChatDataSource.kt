@@ -18,12 +18,18 @@ import com.example.data.model.SocialStory
 import com.example.data.model.StatusUpdate
 import com.example.data.model.UserProfile
 import com.example.data.network.WebSocketCallStateEvent
+import com.example.data.network.WebSocketFeedEvent
 import com.example.data.network.WebSocketIncomingCallRing
 import com.example.data.network.WebSocketIncomingMessage
+import com.example.data.network.WebSocketMessageMutation
+import com.example.data.network.WebSocketPresenceEvent
 import com.example.data.preferences.ThemePreferences
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,13 +43,15 @@ import java.util.UUID
 class LocalChatDataSource(
     context: Context,
     private val themePreferences: ThemePreferences,
-    initialProfile: UserProfile
+    initialProfile: UserProfile,
+    private val persistSessionToPrefs: Boolean = true,
+    prefsNameOverride: String? = null
 ) : ChatDataSource {
 
     override val isCloudBacked: Boolean = false
 
     private val prefs = context.applicationContext.getSharedPreferences(
-        "watschat_local_${initialProfile.uid}",
+        prefsNameOverride ?: "watschat_local_${initialProfile.uid}",
         Context.MODE_PRIVATE
     )
 
@@ -59,8 +67,23 @@ class LocalChatDataSource(
     private val socialGroupsFlow = MutableStateFlow(loadSocialGroups())
     private val socialFollowsFlow = MutableStateFlow(loadSocialFollows())
 
+    private val _outgoingFeedEvents = MutableSharedFlow<WebSocketFeedEvent>(extraBufferCapacity = 64)
+    val outgoingFeedEvents: SharedFlow<WebSocketFeedEvent> = _outgoingFeedEvents.asSharedFlow()
+
     init {
         ensureDefaultRoomExists(initialProfile)
+    }
+
+    fun syncActiveUser(profile: UserProfile) {
+        profileFlow.value = profile
+    }
+
+    fun currentUserProfile(): UserProfile = profileFlow.value
+
+    fun hasChat(chatId: String): Boolean = chatsFlow.value.any { it.id == chatId }
+
+    fun publishFeedEvent(event: WebSocketFeedEvent) {
+        _outgoingFeedEvents.tryEmit(event)
     }
 
     private fun ensureDefaultRoomExists(profile: UserProfile) {
@@ -70,7 +93,7 @@ class LocalChatDataSource(
             id = "self_${profile.uid}",
             chatType = "self",
             title = "الرسائل المحفوظة (ملاحظاتي)",
-            description = "مساحتك السحابية والمحلية لحفظ الرسائل والملفات والصور",
+            description = "ملاحظاتك ورسائلك المتزامنة أونلاين مع العامة",
             memberUids = listOf(profile.uid),
             memberNames = mapOf(profile.uid to profile.displayName.ifBlank { "أنا" }),
             createdBy = profile.uid,
@@ -153,14 +176,18 @@ class LocalChatDataSource(
     override suspend fun ensureUserInitialized(): Result<UserProfile> {
         val current = profileFlow.value.copy(online = true)
         profileFlow.value = current
-        themePreferences.saveLocalSession(current)
+        if (persistSessionToPrefs) {
+            themePreferences.saveLocalSession(current)
+        }
         return Result.success(current)
     }
 
     override suspend fun updatePresence(online: Boolean): Result<Unit> {
         val updated = profileFlow.value.copy(online = online)
         profileFlow.value = updated
-        themePreferences.saveLocalSession(updated)
+        if (persistSessionToPrefs) {
+            themePreferences.saveLocalSession(updated)
+        }
         return Result.success(Unit)
     }
 
@@ -190,7 +217,9 @@ class LocalChatDataSource(
             photoBase64 = normalizedPhoto
         )
         profileFlow.value = updated
-        themePreferences.saveLocalSession(updated)
+        if (persistSessionToPrefs) {
+            themePreferences.saveLocalSession(updated)
+        }
         return Result.success(Unit)
     }
 
@@ -698,6 +727,41 @@ class LocalChatDataSource(
         return Result.success(Unit)
     }
 
+    fun recordIncomingWebSocketPresence(presence: WebSocketPresenceEvent) {
+        val cleanHandle = presence.senderHandle.trim().lowercase().removePrefix("@")
+        if (cleanHandle.isBlank()) return
+        val myHandle = profileFlow.value.handle.trim().lowercase().removePrefix("@")
+        if (cleanHandle == myHandle || presence.senderId == profileFlow.value.uid) return
+        val peerUid = "ws_peer_$cleanHandle"
+        val existing = contactsFlow.value.firstOrNull { it.contactUid == peerUid || it.handle == cleanHandle }
+        val now = Timestamp.now()
+        if (existing == null) {
+            val newContact = Contact(
+                id = peerUid,
+                contactUid = peerUid,
+                handle = cleanHandle,
+                displayName = presence.senderName.ifBlank { cleanHandle },
+                about = presence.about.ifBlank { "متصل الآن عبر WebSocket المجاني" },
+                blocked = false,
+                createdAt = now,
+                updatedAt = now
+            )
+            contactsFlow.value = contactsFlow.value + newContact
+            persistContacts()
+        } else if (presence.senderName.isNotBlank() && existing.displayName != presence.senderName) {
+            contactsFlow.value = contactsFlow.value.map {
+                if (it.id == existing.id) {
+                    it.copy(
+                        displayName = presence.senderName,
+                        about = presence.about.ifBlank { it.about },
+                        updatedAt = now
+                    )
+                } else it
+            }
+            persistContacts()
+        }
+    }
+
     fun recordIncomingWebSocketMessage(incoming: WebSocketIncomingMessage) {
         val currentMap = messagesFlow.value.toMutableMap()
         val existing = currentMap[incoming.chatId].orEmpty()
@@ -723,14 +787,54 @@ class LocalChatDataSource(
         }
 
         val ts = Timestamp(Date(incoming.timestampMillis))
+        val preview = when (incoming.messageType) {
+            "poll" -> "📊 استطلاع: ${incoming.pollQuestion.orEmpty()}"
+            "file" -> "📎 ملف: ${incoming.fileName.orEmpty()}"
+            "location" -> "📍 موقع: ${incoming.locationLabel.orEmpty()}"
+            "contact" -> "👤 جهة اتصال: ${incoming.sharedContactName.orEmpty()}"
+            "audio" -> "🎤 رسالة صوتية (${incoming.audioDurationSec} ث)"
+            "image" -> if (incoming.text.isNotBlank()) "📷 ${incoming.text}" else "📷 صورة (أرسلت أونلاين)"
+            "sticker" -> if (incoming.text.isNotBlank()) "✨ ملصق: ${incoming.text}" else "✨ ملصق"
+            "mood_delayed" -> "💌 رسالة مؤجلة شعورياً: ${incoming.moodCondition.orEmpty()}"
+            "multi_ending" -> "🎭 رسالة متعددة النهايات"
+            "sequence" -> "🔗 رسالة متسلسلة (${incoming.sequenceSteps.size} خطوات)"
+            "key_locked" -> "🔑 رسالة مقفلة بمفتاح"
+            else -> incoming.text
+        }.take(500)
+
         val msg = ChatMessage(
             id = incoming.id,
             chatId = incoming.chatId,
             senderId = peerUid,
             senderName = incoming.senderName,
             memberUids = listOf(myProfile.uid, peerUid).distinct(),
-            messageType = "text",
+            messageType = incoming.messageType,
             text = incoming.text,
+            audioDurationSec = incoming.audioDurationSec,
+            fileName = incoming.fileName,
+            fileSizeBytes = incoming.fileSizeBytes,
+            pollQuestion = incoming.pollQuestion,
+            pollOptions = incoming.pollOptions,
+            locationLabel = incoming.locationLabel,
+            locationLat = incoming.locationLat,
+            locationLng = incoming.locationLng,
+            sharedContactName = incoming.sharedContactName,
+            sharedContactHandle = incoming.sharedContactHandle,
+            forwardedFromName = incoming.forwardedFromName,
+            replyToMessageId = incoming.replyToMessageId,
+            replyToSenderName = incoming.replyToSenderName,
+            replyToText = incoming.replyToText,
+            moodCondition = incoming.moodCondition,
+            releaseAtMillis = incoming.releaseAtMillis,
+            endingOptions = incoming.endingOptions,
+            endingOutcomes = incoming.endingOutcomes,
+            sequenceSteps = incoming.sequenceSteps,
+            sequenceUnlockedCount = 1L,
+            lockHint = incoming.lockHint,
+            lockKeySalt = incoming.lockKeySalt,
+            lockKeyHash = incoming.lockKeyHash,
+            isUrgentKey = incoming.isUrgentKey,
+            parentThreadId = incoming.parentThreadId,
             readBy = listOf(peerUid),
             createdAt = ts,
             updatedAt = ts
@@ -742,44 +846,288 @@ class LocalChatDataSource(
         messagesFlow.value = currentMap
         persistMessages()
 
-        val hasChat = chatsFlow.value.any { it.id == incoming.chatId }
-        if (!hasChat) {
-            val newChat = ChatThread(
-                id = incoming.chatId,
-                chatType = "direct",
-                memberUids = listOf(myProfile.uid, peerUid).distinct(),
-                memberNames = mapOf(
-                    myProfile.uid to myProfile.displayName.ifBlank { "أنا" },
-                    peerUid to incoming.senderName.ifBlank { cleanSenderHandle.ifBlank { "مستخدم" } }
-                ),
-                createdBy = peerUid,
-                lastMessageText = incoming.text.take(500),
-                lastMessageSenderId = peerUid,
-                lastMessageType = "text",
-                lastMessageAt = ts,
-                unreadCounts = mapOf(myProfile.uid to 1L),
-                createdAt = ts,
-                updatedAt = ts
-            )
-            chatsFlow.value = listOf(newChat) + chatsFlow.value
-        } else {
-            chatsFlow.value = chatsFlow.value.map { item ->
-                if (item.id == incoming.chatId) {
-                    val updatedUnread = item.unreadCounts.toMutableMap().apply {
-                        put(myProfile.uid, (this[myProfile.uid] ?: 0L) + 1L)
+        if (incoming.parentThreadId == null) {
+            val hasChat = chatsFlow.value.any { it.id == incoming.chatId }
+            if (!hasChat) {
+                val resolvedType = when {
+                    incoming.chatId == "ws_room_general" || incoming.chatId.startsWith("self_") -> "group"
+                    incoming.chatId.startsWith("ch_") -> "channel"
+                    incoming.chatType in listOf("group", "channel", "direct", "secret") -> incoming.chatType
+                    else -> "direct"
+                }
+                val newChat = ChatThread(
+                    id = incoming.chatId,
+                    chatType = resolvedType,
+                    title = incoming.chatTitle.ifBlank {
+                        when {
+                            incoming.chatId.startsWith("self_") -> "منشورات ${incoming.senderName.ifBlank { cleanSenderHandle.ifBlank { "عضو أفق" } }}"
+                            resolvedType == "group" -> "مجموعة أونلاين"
+                            resolvedType == "channel" -> "قناة أونلاين"
+                            else -> ""
+                        }
+                    },
+                    memberUids = listOf(myProfile.uid, peerUid).distinct(),
+                    memberNames = mapOf(
+                        myProfile.uid to myProfile.displayName.ifBlank { "أنا" },
+                        peerUid to incoming.senderName.ifBlank { cleanSenderHandle.ifBlank { "مستخدم" } }
+                    ),
+                    createdBy = peerUid,
+                    lastMessageText = preview,
+                    lastMessageSenderId = peerUid,
+                    lastMessageType = incoming.messageType,
+                    lastMessageAt = ts,
+                    unreadCounts = mapOf(myProfile.uid to 1L),
+                    createdAt = ts,
+                    updatedAt = ts
+                )
+                chatsFlow.value = listOf(newChat) + chatsFlow.value
+            } else {
+                chatsFlow.value = chatsFlow.value.map { item ->
+                    if (item.id == incoming.chatId) {
+                        val updatedUnread = item.unreadCounts.toMutableMap().apply {
+                            put(myProfile.uid, (this[myProfile.uid] ?: 0L) + 1L)
+                        }
+                        val isNewer = (item.lastMessageAt?.toDate()?.time ?: 0L) <= incoming.timestampMillis
+                        if (isNewer) {
+                            item.copy(
+                                lastMessageText = preview,
+                                lastMessageSenderId = peerUid,
+                                lastMessageType = incoming.messageType,
+                                lastMessageAt = ts,
+                                unreadCounts = updatedUnread,
+                                updatedAt = ts
+                            )
+                        } else {
+                            item.copy(unreadCounts = updatedUnread)
+                        }
+                    } else item
+                }
+            }
+            persistChats()
+        }
+    }
+
+    fun recordIncomingWebSocketMutation(mutation: WebSocketMessageMutation) {
+        val currentMap = messagesFlow.value.toMutableMap()
+        val list = currentMap[mutation.chatId].orEmpty()
+        if (list.none { it.id == mutation.messageId }) return
+        val cleanHandle = mutation.senderHandle.trim().lowercase().removePrefix("@")
+        val peerUid = if (cleanHandle.isNotBlank()) "ws_peer_$cleanHandle" else mutation.senderId
+        val ts = Timestamp(Date(mutation.timestampMillis))
+        var changed = false
+        currentMap[mutation.chatId] = list.map { msg ->
+            if (msg.id != mutation.messageId) msg else {
+                changed = true
+                when (mutation.mutationType) {
+                    "edit" -> if (mutation.text.isNotBlank()) {
+                        msg.copy(text = mutation.text.take(4000), edited = true, updatedAt = ts)
+                    } else msg
+                    "delete" -> msg.copy(text = "تم حذف هذه الرسالة", deleted = true, updatedAt = ts)
+                    "reaction" -> {
+                        val updated = msg.reactions.toMutableMap()
+                        if (mutation.emoji.isBlank() || updated[peerUid] == mutation.emoji) {
+                            updated.remove(peerUid)
+                        } else {
+                            updated[peerUid] = mutation.emoji
+                        }
+                        msg.copy(reactions = updated)
                     }
-                    item.copy(
-                        lastMessageText = incoming.text.take(500),
-                        lastMessageSenderId = peerUid,
-                        lastMessageType = "text",
-                        lastMessageAt = ts,
-                        unreadCounts = updatedUnread,
-                        updatedAt = ts
-                    )
-                } else item
+                    "poll_vote" -> {
+                        if (mutation.optionIndex in msg.pollOptions.indices) {
+                            val updated = msg.pollVotes.toMutableMap().apply {
+                                put(peerUid, mutation.optionIndex.toLong())
+                            }
+                            msg.copy(pollVotes = updated, updatedAt = ts)
+                        } else msg
+                    }
+                    else -> msg
+                }
             }
         }
-        persistChats()
+        if (changed) {
+            messagesFlow.value = currentMap
+            persistMessages()
+        }
+    }
+
+    fun recordIncomingWebSocketFeedEvent(event: WebSocketFeedEvent) {
+        val myProfile = profileFlow.value
+        val cleanHandle = event.senderHandle.trim().lowercase().removePrefix("@")
+        val peerUid = if (cleanHandle.isNotBlank()) "ws_peer_$cleanHandle" else event.senderId
+        if (cleanHandle.isNotBlank()) {
+            recordIncomingWebSocketPresence(
+                WebSocketPresenceEvent(
+                    senderId = peerUid,
+                    senderHandle = cleanHandle,
+                    senderName = event.senderName,
+                    timestampMillis = event.timestampMillis
+                )
+            )
+        }
+        val ts = Timestamp(Date(event.timestampMillis))
+        when (event.eventType) {
+            "status_post" -> {
+                val id = event.targetId.ifBlank { event.id }
+                if (id.isBlank() || statusesFlow.value.any { it.id == id }) return
+                val status = StatusUpdate(
+                    id = id,
+                    userId = peerUid,
+                    authorName = event.senderName.ifBlank { cleanHandle.ifBlank { "عضو أفق" } },
+                    mediaType = event.mediaType,
+                    videoUri = event.videoUri,
+                    text = event.text.ifBlank { "حالة جديدة" },
+                    backgroundColorHex = event.backgroundHex.ifBlank { "#0B2559" },
+                    viewerUids = listOf(myProfile.uid, peerUid).distinct(),
+                    seenBy = listOf(peerUid),
+                    createdAt = ts,
+                    updatedAt = ts
+                )
+                statusesFlow.value = (listOf(status) + statusesFlow.value).take(100)
+                persistStatuses()
+            }
+            "status_delete" -> {
+                if (event.targetId.isBlank()) return
+                val next = statusesFlow.value.filterNot { it.id == event.targetId }
+                if (next.size != statusesFlow.value.size) {
+                    statusesFlow.value = next
+                    persistStatuses()
+                }
+            }
+            "social_post" -> {
+                val id = event.targetId.ifBlank { event.id }
+                if (id.isBlank() || socialPostsFlow.value.any { it.id == id }) return
+                val post = SocialPost(
+                    id = id,
+                    authorId = peerUid,
+                    authorName = event.senderName.ifBlank { cleanHandle.ifBlank { "عضو أفق" } },
+                    authorHandle = cleanHandle,
+                    sectionType = event.sectionType,
+                    caption = event.text,
+                    videoUri = event.videoUri,
+                    reelAudioTitle = event.reelAudioTitle,
+                    groupId = event.groupId,
+                    groupName = event.groupName,
+                    categoryTag = event.categoryTag.ifBlank { "عام" },
+                    sharedFromTitle = event.sharedFromTitle,
+                    createdAt = ts,
+                    updatedAt = ts
+                )
+                socialPostsFlow.value = (listOf(post) + socialPostsFlow.value).take(150)
+                persistSocialPosts()
+            }
+            "social_post_delete" -> {
+                if (event.targetId.isBlank()) return
+                val next = socialPostsFlow.value.filterNot { it.id == event.targetId }
+                if (next.size != socialPostsFlow.value.size) {
+                    socialPostsFlow.value = next
+                    persistSocialPosts()
+                }
+            }
+            "social_comment" -> {
+                val postId = event.postId
+                val cmtId = event.targetId.ifBlank { event.id }
+                if (postId.isBlank() || cmtId.isBlank() || event.text.isBlank()) return
+                val currentMap = socialCommentsFlow.value.toMutableMap()
+                val existingList = currentMap[postId].orEmpty()
+                if (existingList.any { it.id == cmtId }) return
+                val comment = SocialComment(
+                    id = cmtId,
+                    postId = postId,
+                    authorId = peerUid,
+                    authorName = event.senderName.ifBlank { cleanHandle.ifBlank { "عضو أفق" } },
+                    authorHandle = cleanHandle,
+                    text = event.text,
+                    createdAt = ts,
+                    updatedAt = ts
+                )
+                currentMap[postId] = existingList + comment
+                socialCommentsFlow.value = currentMap
+                persistSocialComments()
+                socialPostsFlow.value = socialPostsFlow.value.map {
+                    if (it.id == postId) it.copy(commentCount = it.commentCount + 1L, updatedAt = ts) else it
+                }
+                persistSocialPosts()
+            }
+            "social_reaction" -> {
+                val postId = event.postId
+                if (postId.isBlank()) return
+                val key = event.reactionKey.ifBlank { "❤️" }
+                socialPostsFlow.value = socialPostsFlow.value.map { current ->
+                    if (current.id != postId) current else {
+                        val hasPeer = peerUid in current.likedBy
+                        val nextLiked = if (event.active) (current.likedBy + peerUid).distinct() else current.likedBy.filter { it != peerUid }
+                        val nextCounts = current.reactionCounts.toMutableMap()
+                        val cur = nextCounts[key] ?: 0L
+                        if (event.active && !hasPeer) {
+                            nextCounts[key] = cur + 1L
+                        } else if (!event.active && hasPeer) {
+                            if (cur <= 1L) nextCounts.remove(key) else nextCounts[key] = cur - 1L
+                        }
+                        current.copy(likedBy = nextLiked, reactionCounts = nextCounts, updatedAt = ts)
+                    }
+                }
+                persistSocialPosts()
+            }
+            "social_story" -> {
+                val id = event.targetId.ifBlank { event.id }
+                if (id.isBlank() || socialStoriesFlow.value.any { it.id == id }) return
+                val story = SocialStory(
+                    id = id,
+                    authorId = peerUid,
+                    authorName = event.senderName.ifBlank { cleanHandle.ifBlank { "عضو أفق" } },
+                    mediaType = event.mediaType,
+                    videoUri = event.videoUri,
+                    text = event.text.ifBlank { "✨ قصة جديدة" },
+                    backgroundHex = event.backgroundHex.ifBlank { "#0B2559" },
+                    seenBy = listOf(peerUid),
+                    createdAt = ts,
+                    updatedAt = ts
+                )
+                socialStoriesFlow.value = (listOf(story) + socialStoriesFlow.value).take(80)
+                persistSocialStories()
+            }
+            "social_story_delete" -> {
+                if (event.targetId.isBlank()) return
+                val next = socialStoriesFlow.value.filterNot { it.id == event.targetId }
+                if (next.size != socialStoriesFlow.value.size) {
+                    socialStoriesFlow.value = next
+                    persistSocialStories()
+                }
+            }
+            "social_group" -> {
+                val id = event.targetId.ifBlank { event.id }
+                if (id.isBlank() || event.title.isBlank() || socialGroupsFlow.value.any { it.id == id }) return
+                val group = SocialGroup(
+                    id = id,
+                    name = event.title,
+                    description = event.description,
+                    category = event.categoryTag.ifBlank { "عام" },
+                    coverHex = event.backgroundHex.ifBlank { "#1D4ED8" },
+                    creatorId = peerUid,
+                    memberUids = listOf(peerUid),
+                    memberCount = 1L,
+                    createdAt = ts,
+                    updatedAt = ts
+                )
+                socialGroupsFlow.value = listOf(group) + socialGroupsFlow.value
+                persistSocialGroups()
+            }
+            "social_group_join" -> {
+                val grpId = event.targetId
+                if (grpId.isBlank()) return
+                socialGroupsFlow.value = socialGroupsFlow.value.map { current ->
+                    if (current.id != grpId) current else {
+                        val nextMembers = if (event.active) {
+                            (current.memberUids + peerUid).distinct()
+                        } else {
+                            if (current.memberUids.size <= 1) current.memberUids else current.memberUids.filter { it != peerUid }
+                        }
+                        current.copy(memberUids = nextMembers, memberCount = nextMembers.size.toLong())
+                    }
+                }
+                persistSocialGroups()
+            }
+        }
     }
 
     override suspend fun editMessage(chatId: String, message: ChatMessage, newText: String): Result<Unit> {
@@ -970,6 +1318,21 @@ class LocalChatDataSource(
         )
         statusesFlow.value = listOf(status) + statusesFlow.value
         persistStatuses()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_${status.id}",
+                eventType = "status_post",
+                senderId = userProfile.uid,
+                senderName = userProfile.displayName.ifBlank { "عضو أفق" },
+                senderHandle = userProfile.handle,
+                targetId = status.id,
+                mediaType = if (cleanMediaType == "video" && cleanVideo?.startsWith("http") == true) "video" else "text",
+                videoUri = cleanVideo?.takeIf { it.startsWith("http", ignoreCase = true) },
+                text = cleanText,
+                backgroundHex = backgroundColorHex,
+                timestampMillis = System.currentTimeMillis()
+            )
+        )
         return Result.success(Unit)
     }
 
@@ -983,8 +1346,18 @@ class LocalChatDataSource(
     }
 
     override suspend fun deleteStatus(statusId: String): Result<Unit> {
+        val me = profileFlow.value
         statusesFlow.value = statusesFlow.value.filterNot { it.id == statusId }
         persistStatuses()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_del_$statusId",
+                eventType = "status_delete",
+                senderId = me.uid,
+                senderHandle = me.handle,
+                targetId = statusId
+            )
+        )
         return Result.success(Unit)
     }
 
@@ -1530,16 +1903,46 @@ class LocalChatDataSource(
         )
         socialPostsFlow.value = listOf(post) + socialPostsFlow.value
         persistSocialPosts()
+        val relayCaption = when {
+            cleanCaption.isNotBlank() -> cleanCaption
+            cleanImages.isNotEmpty() -> "📷 منشور صورة جديدة"
+            cleanVideo != null -> "🎥 فيديو جديد"
+            else -> ""
+        }
+        if (relayCaption.isNotBlank()) {
+            _outgoingFeedEvents.tryEmit(
+                WebSocketFeedEvent(
+                    id = "fe_${post.id}",
+                    eventType = "social_post",
+                    senderId = author.uid,
+                    senderName = author.displayName.ifBlank { "عضو أفق" },
+                    senderHandle = author.handle,
+                    targetId = post.id,
+                    sectionType = cleanSection,
+                    text = relayCaption.take(1200),
+                    videoUri = cleanVideo?.takeIf { it.startsWith("http", ignoreCase = true) },
+                    reelAudioTitle = post.reelAudioTitle,
+                    groupId = groupId,
+                    groupName = groupName,
+                    categoryTag = post.categoryTag,
+                    sharedFromTitle = post.sharedFromTitle,
+                    timestampMillis = System.currentTimeMillis()
+                )
+            )
+        }
         return Result.success(post)
     }
 
     override suspend fun togglePostReaction(post: SocialPost, reactionKey: String): Result<Unit> {
-        val uid = profileFlow.value.uid
+        val me = profileFlow.value
+        val uid = me.uid
         val cleanKey = reactionKey.trim().ifEmpty { "❤️" }.take(8)
+        var nowActive = true
         socialPostsFlow.value = socialPostsFlow.value.map { current ->
             if (current.id != post.id) current
             else {
                 val alreadyLiked = uid in current.likedBy
+                nowActive = !alreadyLiked
                 val nextLiked = if (alreadyLiked) current.likedBy.filter { it != uid } else (current.likedBy + uid).distinct()
                 val nextCounts = current.reactionCounts.toMutableMap()
                 val cur = nextCounts[cleanKey] ?: 0L
@@ -1552,6 +1955,18 @@ class LocalChatDataSource(
             }
         }
         persistSocialPosts()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_react_${post.id}_${System.nanoTime()}",
+                eventType = "social_reaction",
+                senderId = uid,
+                senderName = me.displayName,
+                senderHandle = me.handle,
+                postId = post.id,
+                reactionKey = cleanKey,
+                active = nowActive
+            )
+        )
         return Result.success(Unit)
     }
 
@@ -1592,6 +2007,19 @@ class LocalChatDataSource(
             if (it.id == post.id) it.copy(commentCount = it.commentCount + 1L, updatedAt = now) else it
         }
         persistSocialPosts()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_${comment.id}",
+                eventType = "social_comment",
+                senderId = author.uid,
+                senderName = author.displayName.ifBlank { "عضو أفق" },
+                senderHandle = author.handle,
+                targetId = comment.id,
+                postId = post.id,
+                text = clean,
+                timestampMillis = System.currentTimeMillis()
+            )
+        )
         return Result.success(Unit)
     }
 
@@ -1661,8 +2089,18 @@ class LocalChatDataSource(
     }
 
     override suspend fun deleteSocialPost(postId: String): Result<Unit> {
+        val me = profileFlow.value
         socialPostsFlow.value = socialPostsFlow.value.filterNot { it.id == postId }
         persistSocialPosts()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_delp_$postId",
+                eventType = "social_post_delete",
+                senderId = me.uid,
+                senderHandle = me.handle,
+                targetId = postId
+            )
+        )
         return Result.success(Unit)
     }
 
@@ -1702,6 +2140,21 @@ class LocalChatDataSource(
         )
         socialStoriesFlow.value = listOf(story) + socialStoriesFlow.value
         persistSocialStories()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_${story.id}",
+                eventType = "social_story",
+                senderId = author.uid,
+                senderName = author.displayName.ifBlank { "عضو أفق" },
+                senderHandle = author.handle,
+                targetId = story.id,
+                mediaType = if (cleanType == "video" && videoUri?.startsWith("http") == true) "video" else "text",
+                videoUri = videoUri?.takeIf { it.startsWith("http", ignoreCase = true) },
+                text = cleanText,
+                backgroundHex = backgroundHex,
+                timestampMillis = System.currentTimeMillis()
+            )
+        )
         return Result.success(Unit)
     }
 
@@ -1715,8 +2168,18 @@ class LocalChatDataSource(
     }
 
     override suspend fun deleteSocialStory(storyId: String): Result<Unit> {
+        val me = profileFlow.value
         socialStoriesFlow.value = socialStoriesFlow.value.filterNot { it.id == storyId }
         persistSocialStories()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_dels_$storyId",
+                eventType = "social_story_delete",
+                senderId = me.uid,
+                senderHandle = me.handle,
+                targetId = storyId
+            )
+        )
         return Result.success(Unit)
     }
 
@@ -1744,14 +2207,32 @@ class LocalChatDataSource(
         )
         socialGroupsFlow.value = listOf(group) + socialGroupsFlow.value
         persistSocialGroups()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_${group.id}",
+                eventType = "social_group",
+                senderId = creator.uid,
+                senderName = creator.displayName.ifBlank { "عضو أفق" },
+                senderHandle = creator.handle,
+                targetId = group.id,
+                title = group.name,
+                description = group.description,
+                categoryTag = group.category,
+                backgroundHex = group.coverHex,
+                timestampMillis = System.currentTimeMillis()
+            )
+        )
         return Result.success(group)
     }
 
     override suspend fun toggleJoinSocialGroup(group: SocialGroup): Result<Unit> {
-        val uid = profileFlow.value.uid
+        val me = profileFlow.value
+        val uid = me.uid
+        var joining = true
         socialGroupsFlow.value = socialGroupsFlow.value.map { current ->
             if (current.id != group.id) current
             else {
+                joining = uid !in current.memberUids
                 val nextMembers = if (uid in current.memberUids) {
                     if (current.memberUids.size <= 1) current.memberUids else current.memberUids.filter { it != uid }
                 } else {
@@ -1761,6 +2242,17 @@ class LocalChatDataSource(
             }
         }
         persistSocialGroups()
+        _outgoingFeedEvents.tryEmit(
+            WebSocketFeedEvent(
+                id = "fe_grpjoin_${group.id}_${System.nanoTime()}",
+                eventType = "social_group_join",
+                senderId = uid,
+                senderName = me.displayName,
+                senderHandle = me.handle,
+                targetId = group.id,
+                active = joining
+            )
+        )
         return Result.success(Unit)
     }
 

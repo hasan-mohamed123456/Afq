@@ -240,6 +240,10 @@ fun ChatDetailScreen(
     val webSocketStatus by viewModel.webSocketStatus.collectAsStateWithLifecycle()
 
     val senderDisplayName = userProfile?.displayName ?: "أنا"
+    val senderHandle = userProfile?.handle.orEmpty()
+    LaunchedEffect(senderDisplayName, senderHandle, contacts) {
+        viewModel.syncSocketContext(senderDisplayName, senderHandle, contacts)
+    }
     DisposableEffect(viewModel.chatId, senderDisplayName) {
         viewModel.joinSocketChat(senderDisplayName)
         onDispose {
@@ -1051,7 +1055,7 @@ fun ChatDetailContent(
                         }
                         is UiState.Error -> {
                             Text(
-                                text = (messagesState as UiState.Error).message,
+                                text = messagesState.message,
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier
                                     .align(Alignment.Center)

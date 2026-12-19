@@ -388,10 +388,19 @@ class MainViewModel(
         }
     }
 
-    fun addSocialEvent(title: String, dateLabel: String, location: String, organizerName: String) {
+    fun addSocialEvent(
+        title: String,
+        dateLabel: String,
+        location: String,
+        organizerName: String,
+        onCreated: (SocialEventItem) -> Unit = {}
+    ) {
         viewModelScope.launch {
-            themePreferences.addSocialEvent(title, dateLabel, location, organizerName)
-            _events.tryEmit("تم نشر الفعالية بنجاح 📅")
+            val created = themePreferences.addSocialEvent(title, dateLabel, location, organizerName)
+            if (created != null) {
+                onCreated(created)
+                _events.tryEmit("تم نشر الفعالية للعامة بنجاح 📅")
+            }
         }
     }
 
@@ -401,10 +410,20 @@ class MainViewModel(
         }
     }
 
-    fun addMarketplaceItem(title: String, priceLabel: String, city: String, sellerName: String, category: String) {
+    fun addMarketplaceItem(
+        title: String,
+        priceLabel: String,
+        city: String,
+        sellerName: String,
+        category: String,
+        onCreated: (MarketplaceItem) -> Unit = {}
+    ) {
         viewModelScope.launch {
-            themePreferences.addMarketplaceItem(title, priceLabel, city, sellerName, category)
-            _events.tryEmit("تم نشر الإعلان في السوق بنجاح 🛍️")
+            val created = themePreferences.addMarketplaceItem(title, priceLabel, city, sellerName, category)
+            if (created != null) {
+                onCreated(created)
+                _events.tryEmit("تم نشر الإعلان للعامة في السوق بنجاح 🛍️")
+            }
         }
     }
 

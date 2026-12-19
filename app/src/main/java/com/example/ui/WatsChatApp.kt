@@ -128,13 +128,17 @@ import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOut
 import com.example.ui.components.UserAvatar
 import com.example.data.firebase.ChatDataSource
+import com.example.data.firebase.UnifiedChatDataSource
 import com.example.data.firebase.WatsChatRepository
 import com.example.data.local.LocalChatDataSource
 import com.example.data.model.ThemeMode
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.network.WebSocketChatClient
+import com.example.data.network.WebSocketFeedEvent
 import com.example.data.network.WebSocketStatus
+import com.example.data.model.MarketplaceItem
+import com.example.data.model.SocialEventItem
 import com.example.data.preferences.ThemePreferences
 import com.example.ui.auth.AuthMode
 import com.example.ui.auth.AuthScreen
@@ -296,7 +300,22 @@ private fun AuthenticatedWatsChatShell(
                 FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
             }.getOrNull()
             if (db != null) {
-                WatsChatRepository(db = db, themePreferences = themePreferences)
+                val publicRelayStore = LocalChatDataSource(
+                    context = context,
+                    themePreferences = themePreferences,
+                    initialProfile = UserProfile(
+                        id = currentUserId,
+                        uid = currentUserId,
+                        displayName = "عضو أفق",
+                        online = true
+                    ),
+                    persistSessionToPrefs = false,
+                    prefsNameOverride = "watschat_public_shared_v1"
+                )
+                UnifiedChatDataSource(
+                    primary = WatsChatRepository(db = db, themePreferences = themePreferences),
+                    publicStore = publicRelayStore
+                )
             } else {
                 LocalChatDataSource(
                     context = context,
@@ -388,52 +407,105 @@ private fun AuthenticatedWatsChatShell(
     }
 
     val profile = (userProfileState as? UiState.Success)?.data
-    val effectiveWsUrl = when {
-        webSocketUrl.isNotBlank() -> webSocketUrl
-        localSessionProfile != null -> WebSocketChatClient.BUILTIN_FREE_WS_URL
-        else -> ""
+    val effectiveWsUrl = if (webSocketUrl.isNotBlank()) {
+        webSocketUrl
+    } else {
+        WebSocketChatClient.BUILTIN_FREE_WS_URL
     }
-    val effectiveWsEnabled = when {
-        webSocketUrl.isNotBlank() -> webSocketEnabled
-        localSessionProfile != null -> true
-        else -> false
+    val effectiveWsEnabled = if (webSocketUrl.isNotBlank()) {
+        webSocketEnabled
+    } else {
+        true
     }
     val activeUserHandle = profile?.handle ?: localSessionProfile?.handle.orEmpty()
     val activeUserName = profile?.displayName ?: localSessionProfile?.displayName ?: "أنا"
+    val activeUserAbout = profile?.about ?: localSessionProfile?.about.orEmpty()
 
-    LaunchedEffect(effectiveWsEnabled, effectiveWsUrl, currentUserId, activeUserName, activeUserHandle) {
+    LaunchedEffect(effectiveWsEnabled, effectiveWsUrl, currentUserId, activeUserName, activeUserHandle, activeUserAbout) {
         if (effectiveWsEnabled && effectiveWsUrl.isNotBlank()) {
             webSocketClient.connect(
                 rawUrl = effectiveWsUrl,
                 userId = currentUserId,
                 displayName = activeUserName,
-                userHandle = activeUserHandle
+                userHandle = activeUserHandle,
+                about = activeUserAbout
             )
         } else {
             webSocketClient.disconnect()
         }
     }
 
-    LaunchedEffect(dataSource, webSocketClient) {
-        if (dataSource is LocalChatDataSource) {
+    LaunchedEffect(dataSource, webSocketClient, themePreferences) {
+        val relayStore = (dataSource as? LocalChatDataSource)
+            ?: (dataSource as? UnifiedChatDataSource)?.publicStore
+        launch {
+            webSocketClient.incomingFeedEvents.collect { evt ->
+                when (evt.eventType) {
+                    "social_event" -> {
+                        val parts = evt.description.split("||")
+                        themePreferences.upsertRemoteSocialEvent(
+                            SocialEventItem(
+                                id = evt.targetId.ifBlank { evt.id },
+                                title = evt.title,
+                                dateLabel = parts.getOrNull(0).orEmpty().ifBlank { "قريباً" },
+                                location = parts.getOrNull(1).orEmpty().ifBlank { "عبر الإنترنت" },
+                                organizerName = evt.senderName.ifBlank { "عضو أفق" },
+                                rsvpStatus = "none",
+                                attendeeCount = 1
+                            )
+                        )
+                    }
+                    "social_market" -> {
+                        val parts = evt.description.split("||")
+                        themePreferences.upsertRemoteMarketplaceItem(
+                            MarketplaceItem(
+                                id = evt.targetId.ifBlank { evt.id },
+                                title = evt.title,
+                                priceLabel = parts.getOrNull(0).orEmpty().ifBlank { "تواصل للسعر" },
+                                city = parts.getOrNull(1).orEmpty().ifBlank { "المدينة" },
+                                sellerName = evt.senderName.ifBlank { "بائع" },
+                                category = evt.categoryTag.ifBlank { "عام" }
+                            )
+                        )
+                    }
+                    else -> relayStore?.recordIncomingWebSocketFeedEvent(evt)
+                }
+            }
+        }
+        if (relayStore != null) {
             launch {
                 webSocketClient.incomingMessages.collect { incoming ->
-                    dataSource.recordIncomingWebSocketMessage(incoming)
+                    relayStore.recordIncomingWebSocketMessage(incoming)
+                }
+            }
+            launch {
+                webSocketClient.incomingMessageMutations.collect { mut ->
+                    relayStore.recordIncomingWebSocketMutation(mut)
+                }
+            }
+            launch {
+                webSocketClient.incomingPresence.collect { presence ->
+                    relayStore.recordIncomingWebSocketPresence(presence)
+                }
+            }
+            launch {
+                relayStore.outgoingFeedEvents.collect { evt ->
+                    webSocketClient.sendFeedEvent(evt)
                 }
             }
             launch {
                 webSocketClient.incomingCallRings.collect { ring ->
-                    dataSource.recordIncomingWebSocketCallRing(ring)
+                    relayStore.recordIncomingWebSocketCallRing(ring)
                 }
             }
             launch {
                 webSocketClient.incomingCallStates.collect { evt ->
-                    dataSource.recordIncomingWebSocketCallState(evt)
+                    relayStore.recordIncomingWebSocketCallState(evt)
                 }
             }
             launch {
                 webSocketClient.incomingCallSignals.collect { evt ->
-                    dataSource.recordIncomingWebSocketCallSignal(evt.callId, evt.signal)
+                    relayStore.recordIncomingWebSocketCallSignal(evt.callId, evt.signal)
                 }
             }
         }
@@ -483,7 +555,7 @@ private fun AuthenticatedWatsChatShell(
         callType: String
     ) {
         mainViewModel.startCall(callerProfile, receiverUid, receiverName, callType) { startedCall ->
-            if (!mainViewModel.isCloudBacked && receiverUid != currentUserId) {
+            if ((!mainViewModel.isCloudBacked || receiverUid.startsWith("ws_peer_")) && receiverUid != currentUserId) {
                 val peerHandle = resolvePeerHandleForCall(receiverUid)
                 if (peerHandle.isNotBlank()) {
                     webSocketClient.sendCallRing(
@@ -1183,21 +1255,52 @@ private fun AuthenticatedWatsChatShell(
                             socialEvents = socialEvents,
                             marketplaceItems = marketplaceItems,
                             onAddEvent = { title, date, location ->
+                                val orgName = profile?.displayName?.ifBlank { "عضو أفق" } ?: "عضو أفق"
                                 mainViewModel.addSocialEvent(
                                     title = title,
                                     dateLabel = date,
                                     location = location,
-                                    organizerName = profile?.displayName?.ifBlank { "عضو أفق" } ?: "عضو أفق"
+                                    organizerName = orgName,
+                                    onCreated = { created ->
+                                        webSocketClient.sendFeedEvent(
+                                            WebSocketFeedEvent(
+                                                id = "fe_${created.id}",
+                                                eventType = "social_event",
+                                                senderId = currentUserId,
+                                                senderName = orgName,
+                                                senderHandle = activeUserHandle,
+                                                targetId = created.id,
+                                                title = created.title,
+                                                description = "${created.dateLabel}||${created.location}"
+                                            )
+                                        )
+                                    }
                                 )
                             },
                             onToggleEventRsvp = mainViewModel::toggleEventRsvp,
                             onAddMarketplaceItem = { title, price, city, category ->
+                                val seller = profile?.displayName?.ifBlank { "عضو أفق" } ?: "عضو أفق"
                                 mainViewModel.addMarketplaceItem(
                                     title = title,
                                     priceLabel = price,
                                     city = city,
-                                    sellerName = profile?.displayName?.ifBlank { "عضو أفق" } ?: "عضو أفق",
-                                    category = category
+                                    sellerName = seller,
+                                    category = category,
+                                    onCreated = { created ->
+                                        webSocketClient.sendFeedEvent(
+                                            WebSocketFeedEvent(
+                                                id = "fe_${created.id}",
+                                                eventType = "social_market",
+                                                senderId = currentUserId,
+                                                senderName = seller,
+                                                senderHandle = activeUserHandle,
+                                                targetId = created.id,
+                                                title = created.title,
+                                                description = "${created.priceLabel}||${created.city}",
+                                                categoryTag = created.category
+                                            )
+                                        )
+                                    }
                                 )
                             },
                             onToggleMarketplaceSaved = mainViewModel::toggleMarketplaceSaved
@@ -1641,7 +1744,7 @@ private fun AuthenticatedWatsChatShell(
             observeCallSignals = mainViewModel::observeCallSignals,
             sendCallSignal = { callId, signal ->
                 val res = mainViewModel.sendCallSignal(callId, signal)
-                if (!mainViewModel.isCloudBacked && peerHandle.isNotBlank()) {
+                if ((!mainViewModel.isCloudBacked || peerUid.startsWith("ws_peer_")) && peerHandle.isNotBlank()) {
                     webSocketClient.sendCallSignal(
                         callId = callId,
                         signal = signal,
@@ -1652,7 +1755,7 @@ private fun AuthenticatedWatsChatShell(
                 res
             },
             onEndCall = { duration ->
-                if (!mainViewModel.isCloudBacked && peerHandle.isNotBlank()) {
+                if ((!mainViewModel.isCloudBacked || peerUid.startsWith("ws_peer_")) && peerHandle.isNotBlank()) {
                     webSocketClient.sendCallState(
                         callId = call.id,
                         senderId = currentUserId,
@@ -1673,7 +1776,7 @@ private fun AuthenticatedWatsChatShell(
             IncomingCallDialog(
                 call = incoming,
                 onAccept = {
-                    if (!mainViewModel.isCloudBacked && peerHandle.isNotBlank()) {
+                    if ((!mainViewModel.isCloudBacked || incoming.callerId.startsWith("ws_peer_")) && peerHandle.isNotBlank()) {
                         webSocketClient.sendCallState(
                             callId = incoming.id,
                             senderId = currentUserId,
@@ -1685,7 +1788,7 @@ private fun AuthenticatedWatsChatShell(
                     mainViewModel.acceptIncomingCall(incoming)
                 },
                 onDecline = {
-                    if (!mainViewModel.isCloudBacked && peerHandle.isNotBlank()) {
+                    if ((!mainViewModel.isCloudBacked || incoming.callerId.startsWith("ws_peer_")) && peerHandle.isNotBlank()) {
                         webSocketClient.sendCallState(
                             callId = incoming.id,
                             senderId = currentUserId,

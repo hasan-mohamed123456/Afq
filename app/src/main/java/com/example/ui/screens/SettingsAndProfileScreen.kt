@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Call
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
@@ -567,7 +567,7 @@ fun SettingsAndProfileScreen(
                     supportingContent = { Text("إرسال الرسالة مباشرة عند الضغط على زر الإدخال في لوحة المفاتيح") },
                     leadingContent = {
                         Icon(
-                            Icons.Filled.KeyboardReturn,
+                            Icons.AutoMirrored.Filled.KeyboardReturn,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary
                         )

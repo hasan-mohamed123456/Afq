@@ -472,9 +472,14 @@ class ThemePreferences(context: Context) {
         }
     }
 
-    suspend fun addSocialEvent(title: String, dateLabel: String, location: String, organizerName: String) {
+    suspend fun addSocialEvent(
+        title: String,
+        dateLabel: String,
+        location: String,
+        organizerName: String
+    ): SocialEventItem? {
         val cleanTitle = title.trim().take(80)
-        if (cleanTitle.isEmpty()) return
+        if (cleanTitle.isEmpty()) return null
         val event = SocialEventItem(
             id = "evt_${UUID.randomUUID().toString().take(8)}",
             title = cleanTitle,
@@ -486,6 +491,16 @@ class ThemePreferences(context: Context) {
         )
         appContext.watsChatDataStore.edit { prefs ->
             val current = UnifiedPreferencesCodec.decodeEvents(prefs[Keys.SOCIAL_EVENTS_JSON].orEmpty())
+            prefs[Keys.SOCIAL_EVENTS_JSON] = UnifiedPreferencesCodec.encodeEvents((listOf(event) + current).take(30))
+        }
+        return event
+    }
+
+    suspend fun upsertRemoteSocialEvent(event: SocialEventItem) {
+        if (event.id.isBlank() || event.title.isBlank()) return
+        appContext.watsChatDataStore.edit { prefs ->
+            val current = UnifiedPreferencesCodec.decodeEvents(prefs[Keys.SOCIAL_EVENTS_JSON].orEmpty())
+            if (current.any { it.id == event.id }) return@edit
             prefs[Keys.SOCIAL_EVENTS_JSON] = UnifiedPreferencesCodec.encodeEvents((listOf(event) + current).take(30))
         }
     }
@@ -513,9 +528,15 @@ class ThemePreferences(context: Context) {
         }
     }
 
-    suspend fun addMarketplaceItem(title: String, priceLabel: String, city: String, sellerName: String, category: String) {
+    suspend fun addMarketplaceItem(
+        title: String,
+        priceLabel: String,
+        city: String,
+        sellerName: String,
+        category: String
+    ): MarketplaceItem? {
         val cleanTitle = title.trim().take(80)
-        if (cleanTitle.isEmpty()) return
+        if (cleanTitle.isEmpty()) return null
         val item = MarketplaceItem(
             id = "mkt_${UUID.randomUUID().toString().take(8)}",
             title = cleanTitle,
@@ -526,6 +547,16 @@ class ThemePreferences(context: Context) {
         )
         appContext.watsChatDataStore.edit { prefs ->
             val current = UnifiedPreferencesCodec.decodeMarketplace(prefs[Keys.MARKETPLACE_ITEMS_JSON].orEmpty())
+            prefs[Keys.MARKETPLACE_ITEMS_JSON] = UnifiedPreferencesCodec.encodeMarketplace((listOf(item) + current).take(30))
+        }
+        return item
+    }
+
+    suspend fun upsertRemoteMarketplaceItem(item: MarketplaceItem) {
+        if (item.id.isBlank() || item.title.isBlank()) return
+        appContext.watsChatDataStore.edit { prefs ->
+            val current = UnifiedPreferencesCodec.decodeMarketplace(prefs[Keys.MARKETPLACE_ITEMS_JSON].orEmpty())
+            if (current.any { it.id == item.id }) return@edit
             prefs[Keys.MARKETPLACE_ITEMS_JSON] = UnifiedPreferencesCodec.encodeMarketplace((listOf(item) + current).take(30))
         }
     }

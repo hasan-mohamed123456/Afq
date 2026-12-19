@@ -5,12 +5,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.ChatDataSource
 import com.example.data.firebase.MessageContentDraft
+import com.example.data.firebase.UnifiedChatDataSource
 import com.example.data.local.LocalChatDataSource
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
 import com.example.data.model.Contact
 import com.example.data.model.UiState
 import com.example.data.network.WebSocketChatClient
+import com.example.data.network.WebSocketIncomingMessage
 import com.example.data.network.WebSocketStatusInfo
 import com.example.data.preferences.SmartMessageCrypto
 import com.google.firebase.Timestamp
@@ -58,14 +60,22 @@ class ChatDetailViewModel(
 
     private var typingClearJob: Job? = null
     private var lastTypingSentMillis: Long = 0L
+    private var lastKnownSenderHandle: String = ""
+    private var lastKnownSenderName: String = "أنا"
+    private var lastKnownContacts: List<Contact> = emptyList()
 
     init {
         if (webSocketClient != null) {
             viewModelScope.launch {
                 webSocketClient.incomingMessages.collect { incoming ->
                     if (incoming.chatId == chatId) {
-                        if (repository is LocalChatDataSource) {
-                            repository.recordIncomingWebSocketMessage(incoming)
+                        val relayStore = when (repository) {
+                            is LocalChatDataSource -> repository
+                            is UnifiedChatDataSource -> repository.publicStore
+                            else -> null
+                        }
+                        if (relayStore != null) {
+                            relayStore.recordIncomingWebSocketMessage(incoming)
                         } else {
                             val ts = Timestamp(Date(incoming.timestampMillis))
                             val socketMsg = ChatMessage(
@@ -74,8 +84,23 @@ class ChatDetailViewModel(
                                 senderId = incoming.senderId,
                                 senderName = incoming.senderName,
                                 memberUids = listOf(currentUserId, incoming.senderId).distinct(),
-                                messageType = "text",
+                                messageType = incoming.messageType,
                                 text = incoming.text,
+                                fileName = incoming.fileName,
+                                fileSizeBytes = incoming.fileSizeBytes,
+                                pollQuestion = incoming.pollQuestion,
+                                pollOptions = incoming.pollOptions,
+                                locationLabel = incoming.locationLabel,
+                                locationLat = incoming.locationLat,
+                                locationLng = incoming.locationLng,
+                                sharedContactName = incoming.sharedContactName,
+                                sharedContactHandle = incoming.sharedContactHandle,
+                                replyToMessageId = incoming.replyToMessageId,
+                                replyToSenderName = incoming.replyToSenderName,
+                                replyToText = incoming.replyToText,
+                                forwardedFromName = incoming.forwardedFromName,
+                                audioDurationSec = incoming.audioDurationSec,
+                                parentThreadId = incoming.parentThreadId,
                                 readBy = listOf(incoming.senderId),
                                 createdAt = ts,
                                 updatedAt = ts,
@@ -84,6 +109,38 @@ class ChatDetailViewModel(
                             val existing = _liveSocketMessages.value
                             if (existing.none { it.id == socketMsg.id }) {
                                 _liveSocketMessages.value = existing + socketMsg
+                            }
+                        }
+                    }
+                }
+            }
+            viewModelScope.launch {
+                webSocketClient.incomingMessageMutations.collect { mut ->
+                    if (mut.chatId == chatId) {
+                        val relayStore = when (repository) {
+                            is LocalChatDataSource -> repository
+                            is UnifiedChatDataSource -> repository.publicStore
+                            else -> null
+                        }
+                        if (relayStore != null) {
+                            relayStore.recordIncomingWebSocketMutation(mut)
+                        } else {
+                            _liveSocketMessages.value = _liveSocketMessages.value.map { msg ->
+                                if (msg.id != mut.messageId) msg else when (mut.mutationType) {
+                                    "edit" -> if (mut.text.isNotBlank()) msg.copy(text = mut.text, edited = true) else msg
+                                    "delete" -> msg.copy(text = "تم حذف هذه الرسالة", deleted = true)
+                                    "reaction" -> {
+                                        val next = msg.reactions.toMutableMap()
+                                        if (mut.emoji.isBlank() || next[mut.senderId] == mut.emoji) next.remove(mut.senderId) else next[mut.senderId] = mut.emoji
+                                        msg.copy(reactions = next)
+                                    }
+                                    "poll_vote" -> {
+                                        if (mut.optionIndex in msg.pollOptions.indices) {
+                                            msg.copy(pollVotes = msg.pollVotes + (mut.senderId to mut.optionIndex.toLong()))
+                                        } else msg
+                                    }
+                                    else -> msg
+                                }
                             }
                         }
                     }
@@ -106,6 +163,12 @@ class ChatDetailViewModel(
                 }
             }
         }
+    }
+
+    fun syncSocketContext(senderName: String, senderHandle: String, contacts: List<Contact>) {
+        if (senderName.isNotBlank()) lastKnownSenderName = senderName
+        if (senderHandle.isNotBlank()) lastKnownSenderHandle = senderHandle
+        if (contacts.isNotEmpty() || lastKnownContacts.isEmpty()) lastKnownContacts = contacts
     }
 
     val chat: StateFlow<UiState<ChatThread?>> = repository.observeChat(currentUserId, chatId)
@@ -185,7 +248,10 @@ class ChatDetailViewModel(
         contacts: List<Contact> = emptyList()
     ) {
         val client = webSocketClient ?: return
-        val targets = resolveTargetHandles(null, contacts)
+        syncSocketContext(senderName, senderHandle, contacts)
+        val currentChat = (chat.value as? UiState.Success)?.data
+        val targets = resolveTargetHandles(currentChat, if (contacts.isNotEmpty()) contacts else lastKnownContacts)
+        val effectiveChatType = currentChat?.chatType ?: if (chatId == "ws_room_general" || chatId.startsWith("self_")) "group" else "direct"
         val now = System.currentTimeMillis()
         if (text.isNotBlank() && now - lastTypingSentMillis > 1200L) {
             lastTypingSentMillis = now
@@ -194,8 +260,9 @@ class ChatDetailViewModel(
                 senderId = currentUserId,
                 senderName = senderName,
                 isTyping = true,
-                senderHandle = senderHandle,
-                targetHandles = targets
+                senderHandle = senderHandle.ifBlank { lastKnownSenderHandle },
+                targetHandles = targets,
+                chatType = effectiveChatType
             )
         } else if (text.isBlank() && lastTypingSentMillis != 0L) {
             lastTypingSentMillis = 0L
@@ -204,8 +271,9 @@ class ChatDetailViewModel(
                 senderId = currentUserId,
                 senderName = senderName,
                 isTyping = false,
-                senderHandle = senderHandle,
-                targetHandles = targets
+                senderHandle = senderHandle.ifBlank { lastKnownSenderHandle },
+                targetHandles = targets,
+                chatType = effectiveChatType
             )
         }
     }
@@ -233,18 +301,21 @@ class ChatDetailViewModel(
     ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        syncSocketContext(senderName, senderHandle, contacts)
         val reply = _replyingTo.value
         _replyingTo.value = null
         val msgId = UUID.randomUUID().toString()
         lastTypingSentMillis = 0L
-        val targets = resolveTargetHandles(chatThread, contacts)
+        val targets = resolveTargetHandles(chatThread, if (contacts.isNotEmpty()) contacts else lastKnownContacts)
+        val effHandle = senderHandle.ifBlank { lastKnownSenderHandle }
         webSocketClient?.sendTyping(
             chatId = chatThread.id,
             senderId = currentUserId,
             senderName = senderName,
             isTyping = false,
-            senderHandle = senderHandle,
-            targetHandles = targets
+            senderHandle = effHandle,
+            targetHandles = targets,
+            chatType = chatThread.chatType
         )
         webSocketClient?.sendTextMessage(
             chatId = chatThread.id,
@@ -252,8 +323,13 @@ class ChatDetailViewModel(
             senderId = currentUserId,
             senderName = senderName,
             text = trimmed,
-            senderHandle = senderHandle,
-            targetHandles = targets
+            senderHandle = effHandle,
+            targetHandles = targets,
+            chatType = chatThread.chatType,
+            chatTitle = chatThread.title,
+            replyToMessageId = reply?.id,
+            replyToSenderName = reply?.senderName,
+            replyToText = reply?.text?.take(160)
         )
         viewModelScope.launch {
             repository.sendMessage(
@@ -477,16 +553,109 @@ class ChatDetailViewModel(
         )
     }
 
+    private fun broadcastRichDraftOverSocket(
+        chatThread: ChatThread,
+        senderName: String,
+        msgId: String,
+        draft: MessageContentDraft,
+        reply: ChatMessage?
+    ) {
+        val client = webSocketClient ?: return
+        val targets = resolveTargetHandles(chatThread, lastKnownContacts)
+        val effType = when {
+            draft.messageType in listOf("mood_delayed", "multi_ending", "sequence", "key_locked", "sticker", "poll", "audio", "file", "location", "contact", "image") -> draft.messageType
+            !draft.pollQuestion.isNullOrBlank() -> "poll"
+            !draft.fileName.isNullOrBlank() -> "file"
+            !draft.locationLabel.isNullOrBlank() -> "location"
+            !draft.sharedContactName.isNullOrBlank() -> "contact"
+            else -> "text"
+        }
+        val relayText = draft.text.trim().ifBlank {
+            when (effType) {
+                "image" -> "📷 صورة"
+                "sticker" -> "✨ ملصق"
+                "audio" -> "🎤 رسالة صوتية (${draft.audioDurationSec} ث)"
+                else -> ""
+            }
+        }
+        client.sendRichMessage(
+            message = WebSocketIncomingMessage(
+                id = msgId,
+                chatId = chatThread.id,
+                senderId = currentUserId,
+                senderName = senderName,
+                senderHandle = lastKnownSenderHandle,
+                chatType = chatThread.chatType,
+                chatTitle = chatThread.title,
+                messageType = effType,
+                text = relayText,
+                timestampMillis = System.currentTimeMillis(),
+                fileName = draft.fileName,
+                fileSizeBytes = draft.fileSizeBytes,
+                pollQuestion = draft.pollQuestion,
+                pollOptions = draft.pollOptions,
+                locationLabel = draft.locationLabel,
+                locationLat = draft.locationLat,
+                locationLng = draft.locationLng,
+                sharedContactName = draft.sharedContactName,
+                sharedContactHandle = draft.sharedContactHandle,
+                replyToMessageId = reply?.id,
+                replyToSenderName = reply?.senderName,
+                replyToText = reply?.text?.take(160),
+                forwardedFromName = draft.forwardedFromName,
+                audioDurationSec = draft.audioDurationSec,
+                moodCondition = draft.moodCondition,
+                releaseAtMillis = draft.releaseAtMillis,
+                endingOptions = draft.endingOptions,
+                endingOutcomes = draft.endingOutcomes,
+                sequenceSteps = draft.sequenceSteps,
+                lockHint = draft.lockHint,
+                lockKeySalt = draft.lockKeySalt,
+                lockKeyHash = draft.lockKeyHash,
+                isUrgentKey = draft.isUrgentKey,
+                parentThreadId = draft.parentThreadId
+            ),
+            targetHandles = targets
+        )
+    }
+
+    private fun broadcastMutationOverSocket(
+        messageId: String,
+        mutationType: String,
+        text: String = "",
+        emoji: String = "",
+        optionIndex: Int = -1
+    ) {
+        val client = webSocketClient ?: return
+        val currentChat = (chat.value as? UiState.Success)?.data
+        val targets = resolveTargetHandles(currentChat, lastKnownContacts)
+        client.sendMessageMutation(
+            chatId = chatId,
+            messageId = messageId,
+            mutationType = mutationType,
+            senderId = currentUserId,
+            senderHandle = lastKnownSenderHandle,
+            text = text,
+            emoji = emoji,
+            optionIndex = optionIndex,
+            targetHandles = targets,
+            chatType = currentChat?.chatType ?: if (chatId == "ws_room_general" || chatId.startsWith("self_")) "group" else "direct"
+        )
+    }
+
     private fun sendRichDraft(chatThread: ChatThread, senderName: String, draft: MessageContentDraft) {
         if (_isSending.value) return
         val reply = _replyingTo.value
+        val msgId = UUID.randomUUID().toString()
+        broadcastRichDraftOverSocket(chatThread, senderName, msgId, draft, reply)
         viewModelScope.launch {
             _isSending.value = true
             repository.sendRichMessage(
                 chat = chatThread,
                 senderName = senderName,
                 draft = draft,
-                replyTo = reply
+                replyTo = reply,
+                customMessageId = msgId
             ).onSuccess {
                 _replyingTo.value = null
             }.onFailure {
@@ -497,25 +666,27 @@ class ChatDetailViewModel(
     }
 
     fun forwardMessage(targetChat: ChatThread, senderName: String, source: ChatMessage) {
+        val msgId = UUID.randomUUID().toString()
+        val draft = MessageContentDraft(
+            messageType = source.messageType,
+            text = source.text,
+            imageBase64 = source.imageBase64,
+            audioBase64 = source.audioBase64,
+            audioDurationSec = source.audioDurationSec,
+            fileName = source.fileName,
+            fileSizeBytes = source.fileSizeBytes,
+            pollQuestion = source.pollQuestion,
+            pollOptions = source.pollOptions,
+            locationLabel = source.locationLabel,
+            locationLat = source.locationLat,
+            locationLng = source.locationLng,
+            sharedContactName = source.sharedContactName,
+            sharedContactHandle = source.sharedContactHandle,
+            forwardedFromName = source.senderName
+        )
+        broadcastRichDraftOverSocket(targetChat, senderName, msgId, draft, null)
         viewModelScope.launch {
-            val draft = MessageContentDraft(
-                messageType = source.messageType,
-                text = source.text,
-                imageBase64 = source.imageBase64,
-                audioBase64 = source.audioBase64,
-                audioDurationSec = source.audioDurationSec,
-                fileName = source.fileName,
-                fileSizeBytes = source.fileSizeBytes,
-                pollQuestion = source.pollQuestion,
-                pollOptions = source.pollOptions,
-                locationLabel = source.locationLabel,
-                locationLat = source.locationLat,
-                locationLng = source.locationLng,
-                sharedContactName = source.sharedContactName,
-                sharedContactHandle = source.sharedContactHandle,
-                forwardedFromName = source.senderName
-            )
-            repository.sendRichMessage(targetChat, senderName, draft)
+            repository.sendRichMessage(targetChat, senderName, draft, customMessageId = msgId)
                 .onSuccess { _events.tryEmit("تمت إعادة التوجيه بنجاح") }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر إعادة التوجيه") }
         }
@@ -524,7 +695,10 @@ class ChatDetailViewModel(
     fun editMessage(message: ChatMessage, newText: String) {
         viewModelScope.launch {
             repository.editMessage(chatId, message, newText)
-                .onSuccess { _events.tryEmit("تم تعديل الرسالة") }
+                .onSuccess {
+                    broadcastMutationOverSocket(message.id, "edit", text = newText.trim())
+                    _events.tryEmit("تم تعديل الرسالة")
+                }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر تعديل الرسالة") }
         }
     }
@@ -532,6 +706,9 @@ class ChatDetailViewModel(
     fun votePoll(message: ChatMessage, optionIndex: Int) {
         viewModelScope.launch {
             repository.votePoll(chatId, message, optionIndex)
+                .onSuccess {
+                    broadcastMutationOverSocket(message.id, "poll_vote", optionIndex = optionIndex)
+                }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر تسجيل التصويت") }
         }
     }
@@ -572,8 +749,9 @@ class ChatDetailViewModel(
 
     fun toggleReaction(message: ChatMessage, emoji: String) {
         val currentMap = _reactionOverrides.value[message.id] ?: message.reactions
+        val removing = currentMap[currentUserId] == emoji
         val optimisticMap = currentMap.toMutableMap().apply {
-            if (this[currentUserId] == emoji) remove(currentUserId) else this[currentUserId] = emoji
+            if (removing) remove(currentUserId) else this[currentUserId] = emoji
         }
         val effectiveMessage = message.copy(reactions = currentMap)
         _reactionOverrides.value = _reactionOverrides.value + (message.id to optimisticMap)
@@ -581,8 +759,11 @@ class ChatDetailViewModel(
         viewModelScope.launch {
             repository.toggleReaction(chatId, effectiveMessage, emoji)
                 .onSuccess {
-                    // Leave override cleared only once repository emits same/updated state;
-                    // keeping it briefly avoids flicker while Firestore snapshots settle.
+                    broadcastMutationOverSocket(
+                        messageId = message.id,
+                        mutationType = "reaction",
+                        emoji = if (removing) "" else emoji
+                    )
                     delay(450L)
                     if (_reactionOverrides.value[message.id] == optimisticMap) {
                         _reactionOverrides.value = _reactionOverrides.value - message.id
@@ -664,6 +845,9 @@ class ChatDetailViewModel(
     fun deleteForEveryone(message: ChatMessage) {
         viewModelScope.launch {
             repository.deleteMessageForEveryone(chatId, message)
+                .onSuccess {
+                    broadcastMutationOverSocket(message.id, "delete")
+                }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر حذف الرسالة") }
         }
     }

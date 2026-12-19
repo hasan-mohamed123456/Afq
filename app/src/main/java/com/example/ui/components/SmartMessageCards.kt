@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AltRoute
+import androidx.compose.material.icons.automirrored.filled.AltRoute
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
@@ -191,7 +191,7 @@ fun SmartMessageBubbleContent(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Filled.AltRoute,
+                            imageVector = Icons.AutoMirrored.Filled.AltRoute,
                             contentDescription = "رسالة متعددة النهايات",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)

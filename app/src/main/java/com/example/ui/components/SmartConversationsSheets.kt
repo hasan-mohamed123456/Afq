@@ -22,8 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AltRoute
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.Favorite
@@ -105,7 +105,7 @@ fun SmartFeaturePickerSheet(
                 onClick = { onDismiss(); onPickMoodDelayed() }
             )
             SmartPickRow(
-                icon = Icons.Filled.AltRoute,
+                icon = Icons.AutoMirrored.Filled.AltRoute,
                 tint = MaterialTheme.colorScheme.primary,
                 title = "رسالة متعددة النهايات",
                 subtitle = "يختار الطرف الآخر مساراً ليرى نهايته",

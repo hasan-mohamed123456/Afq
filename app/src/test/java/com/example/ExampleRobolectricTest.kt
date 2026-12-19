@@ -2080,4 +2080,367 @@ class ExampleRobolectricTest {
         assertTrue(com.example.auth.shouldFallbackToGoogleWebOAuth("SHA-1 signature mismatch"))
         org.junit.Assert.assertFalse(com.example.auth.shouldFallbackToGoogleWebOAuth(""))
     }
+
+    @Test
+    fun `builtin free relay uses since all includes feed topic publishes all chats publicly and parses rich events`() {
+        val client = com.example.data.network.WebSocketChatClient()
+        val endpoint = client.buildBuiltinSocketEndpoint("@Noor_99")
+        assertTrue(endpoint.contains("since=all"))
+        assertTrue(endpoint.contains(com.example.data.network.WebSocketChatClient.BUILTIN_LOBBY_TOPIC))
+        assertTrue(endpoint.contains(com.example.data.network.WebSocketChatClient.BUILTIN_FEED_TOPIC))
+        assertTrue(endpoint.contains(com.example.data.network.WebSocketChatClient.topicForHandle("noor_99")))
+
+        client.connect(
+            rawUrl = com.example.data.network.WebSocketChatClient.BUILTIN_FREE_WS_URL,
+            userId = "local_noor",
+            displayName = "نور",
+            userHandle = "noor_99"
+        )
+
+        // All chats including self_* notes must publish publicly to the online relay
+        assertTrue(
+            client.sendTextMessage(
+                chatId = "self_local_123",
+                messageId = "m_pub_note",
+                senderId = "local_noor",
+                senderName = "نور",
+                text = "منشور عام للجميع",
+                chatType = "self"
+            )
+        )
+
+        val msgs = mutableListOf<com.example.data.network.WebSocketIncomingMessage>()
+        val muts = mutableListOf<com.example.data.network.WebSocketMessageMutation>()
+        val feeds = mutableListOf<com.example.data.network.WebSocketFeedEvent>()
+        val presences = mutableListOf<com.example.data.network.WebSocketPresenceEvent>()
+
+        kotlinx.coroutines.runBlocking {
+            val j1 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { client.incomingMessages.collect { msgs.add(it) } }
+            val j2 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { client.incomingMessageMutations.collect { muts.add(it) } }
+            val j3 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { client.incomingFeedEvents.collect { feeds.add(it) } }
+            val j4 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { client.incomingPresence.collect { presences.add(it) } }
+
+            // Poll message
+            client.handleIncomingFrame(
+                org.json.JSONObject().apply {
+                    put("type", "message")
+                    put("id", "poll_1")
+                    put("chatId", "ws_room_general")
+                    put("chatType", "group")
+                    put("messageType", "poll")
+                    put("senderId", "peer_omar")
+                    put("senderHandle", "omar_1")
+                    put("senderName", "عمر")
+                    put("pollQuestion", "أين نلتقي؟")
+                    put("pollOptions", org.json.JSONArray(listOf("بغداد", "البصرة")))
+                }.toString()
+            )
+            // Public self_* room frame from peer must also be received
+            client.handleIncomingFrame(
+                org.json.JSONObject().apply {
+                    put("type", "message")
+                    put("id", "self_pub_1")
+                    put("chatId", "self_peer_omar")
+                    put("senderId", "peer_omar")
+                    put("senderHandle", "omar_1")
+                    put("senderName", "عمر")
+                    put("text", "ملاحظة عامة من عمر")
+                }.toString()
+            )
+            // Mutation (vote)
+            client.handleIncomingFrame(
+                org.json.JSONObject().apply {
+                    put("type", "message_mutation")
+                    put("id", "mut_v_1")
+                    put("chatId", "ws_room_general")
+                    put("messageId", "poll_1")
+                    put("mutationType", "poll_vote")
+                    put("senderId", "peer_omar")
+                    put("senderHandle", "omar_1")
+                    put("optionIndex", 1)
+                }.toString()
+            )
+            // Feed post event
+            client.handleIncomingFrame(
+                org.json.JSONObject().apply {
+                    put("type", "feed_event")
+                    put("id", "fe_p_1")
+                    put("eventType", "social_post")
+                    put("senderId", "peer_omar")
+                    put("senderHandle", "omar_1")
+                    put("senderName", "عمر")
+                    put("targetId", "post_remote_1")
+                    put("sectionType", "community")
+                    put("text", "منشور أونلاين جديد")
+                }.toString()
+            )
+            // Presence event
+            client.handleIncomingFrame(
+                org.json.JSONObject().apply {
+                    put("type", "presence")
+                    put("id", "pres_omar")
+                    put("senderId", "peer_omar")
+                    put("senderHandle", "omar_1")
+                    put("senderName", "عمر")
+                    put("about", "متصل الآن")
+                }.toString()
+            )
+
+            j1.cancel(); j2.cancel(); j3.cancel(); j4.cancel()
+        }
+
+        assertEquals(2, msgs.size)
+        assertEquals("poll", msgs[0].messageType)
+        assertEquals("أين نلتقي؟", msgs[0].pollQuestion)
+        assertEquals(2, msgs[0].pollOptions.size)
+        assertEquals("self_peer_omar", msgs[1].chatId)
+        assertEquals("group", msgs[1].chatType)
+        assertEquals(1, muts.size)
+        assertEquals("poll_vote", muts[0].mutationType)
+        assertEquals(1, muts[0].optionIndex)
+        assertEquals(1, feeds.size)
+        assertEquals("social_post", feeds[0].eventType)
+        assertEquals(1, presences.size)
+        assertEquals("omar_1", presences[0].senderHandle)
+        client.close()
+    }
+
+    @Test
+    fun `local data source ingests online rich messages mutations statuses posts comments groups and presence`() = kotlinx.coroutines.runBlocking {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = com.example.data.preferences.ThemePreferences(ctx)
+        val me = UserProfile(uid = "local_full_me", displayName = "سارة", handle = "sara_full")
+        val ds = com.example.data.local.LocalChatDataSource(ctx, prefs, me)
+
+        // Presence auto-adds contact
+        ds.recordIncomingWebSocketPresence(
+            com.example.data.network.WebSocketPresenceEvent(
+                senderId = "peer_k",
+                senderHandle = "karim_full",
+                senderName = "كريم",
+                about = "متاح الآن"
+            )
+        )
+        assertTrue(ds.observeContacts(me.uid).first().any { it.handle == "karim_full" })
+
+        // Rich poll message + vote + reaction + edit + delete
+        ds.recordIncomingWebSocketMessage(
+            com.example.data.network.WebSocketIncomingMessage(
+                id = "poll_online_1",
+                chatId = "ws_room_general",
+                senderId = "peer_k",
+                senderName = "كريم",
+                senderHandle = "karim_full",
+                chatType = "group",
+                messageType = "poll",
+                text = "",
+                pollQuestion = "أفضل وقت؟",
+                pollOptions = listOf("صباحاً", "مساءً"),
+                timestampMillis = System.currentTimeMillis()
+            )
+        )
+        ds.recordIncomingWebSocketMutation(
+            com.example.data.network.WebSocketMessageMutation(
+                id = "m_vote_1",
+                chatId = "ws_room_general",
+                messageId = "poll_online_1",
+                mutationType = "poll_vote",
+                senderId = "peer_k",
+                senderHandle = "karim_full",
+                optionIndex = 0
+            )
+        )
+        ds.recordIncomingWebSocketMutation(
+            com.example.data.network.WebSocketMessageMutation(
+                id = "m_react_1",
+                chatId = "ws_room_general",
+                messageId = "poll_online_1",
+                mutationType = "reaction",
+                senderId = "peer_k",
+                senderHandle = "karim_full",
+                emoji = "👍"
+            )
+        )
+        val pollMsg = ds.observeMessages(me.uid, "ws_room_general").first().first { it.id == "poll_online_1" }
+        assertEquals(0L, pollMsg.pollVotes["ws_peer_karim_full"])
+        assertEquals("👍", pollMsg.reactions["ws_peer_karim_full"])
+
+        // Feed events: status, social post, comment, reaction, story, group
+        ds.recordIncomingWebSocketFeedEvent(
+            com.example.data.network.WebSocketFeedEvent(
+                id = "fe_s_1",
+                eventType = "status_post",
+                senderId = "peer_k",
+                senderName = "كريم",
+                senderHandle = "karim_full",
+                targetId = "st_online_1",
+                text = "حالة أونلاين"
+            )
+        )
+        ds.recordIncomingWebSocketFeedEvent(
+            com.example.data.network.WebSocketFeedEvent(
+                id = "fe_p_1",
+                eventType = "social_post",
+                senderId = "peer_k",
+                senderName = "كريم",
+                senderHandle = "karim_full",
+                targetId = "post_online_1",
+                sectionType = "community",
+                text = "مرحباً من المجتمع أونلاين"
+            )
+        )
+        ds.recordIncomingWebSocketFeedEvent(
+            com.example.data.network.WebSocketFeedEvent(
+                id = "fe_c_1",
+                eventType = "social_comment",
+                senderId = "peer_k",
+                senderName = "كريم",
+                senderHandle = "karim_full",
+                targetId = "cmt_online_1",
+                postId = "post_online_1",
+                text = "تعليق رائع"
+            )
+        )
+        ds.recordIncomingWebSocketFeedEvent(
+            com.example.data.network.WebSocketFeedEvent(
+                id = "fe_r_1",
+                eventType = "social_reaction",
+                senderId = "peer_k",
+                senderName = "كريم",
+                senderHandle = "karim_full",
+                postId = "post_online_1",
+                reactionKey = "❤️",
+                active = true
+            )
+        )
+        ds.recordIncomingWebSocketFeedEvent(
+            com.example.data.network.WebSocketFeedEvent(
+                id = "fe_g_1",
+                eventType = "social_group",
+                senderId = "peer_k",
+                senderName = "كريم",
+                senderHandle = "karim_full",
+                targetId = "grp_online_1",
+                title = "مبرمجو أفق",
+                description = "مجموعة أونلاين"
+            )
+        )
+        ds.recordIncomingWebSocketFeedEvent(
+            com.example.data.network.WebSocketFeedEvent(
+                id = "fe_story_1",
+                eventType = "social_story",
+                senderId = "peer_k",
+                senderName = "كريم",
+                senderHandle = "karim_full",
+                targetId = "story_online_1",
+                text = "قصة أونلاين"
+            )
+        )
+
+        assertTrue(ds.observeStatuses(me.uid).first().any { it.id == "st_online_1" })
+        val post = ds.observeSocialPosts().first().first { it.id == "post_online_1" }
+        assertEquals(1L, post.commentCount)
+        assertEquals(1L, post.reactionCounts["❤️"])
+        assertEquals("تعليق رائع", ds.observePostComments("post_online_1").first().first().text)
+        assertTrue(ds.observeSocialGroups().first().any { it.id == "grp_online_1" && it.name == "مبرمجو أفق" })
+        assertTrue(ds.observeSocialStories().first().any { it.id == "story_online_1" })
+    }
+
+    @Test
+    fun `unified data source merges cloud and public relay chats messages and social feed across login methods`() = kotlinx.coroutines.runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = com.example.data.preferences.ThemePreferences(context)
+        val googleUser = UserProfile(
+            id = "google_uid_1",
+            uid = "google_uid_1",
+            displayName = "زينب جوجل",
+            handle = "zainab_g",
+            online = true
+        )
+        val quickUser = UserProfile(
+            id = "quick_uid_2",
+            uid = "quick_uid_2",
+            displayName = "أحمد سريع",
+            handle = "ahmed_q",
+            online = true
+        )
+        // Simulate Firestore primary store
+        val primaryStore = com.example.data.local.LocalChatDataSource(
+            context = context,
+            themePreferences = prefs,
+            initialProfile = googleUser,
+            persistSessionToPrefs = false,
+            prefsNameOverride = "test_unified_primary_${System.nanoTime()}"
+        )
+        // Shared public relay store
+        val publicStore = com.example.data.local.LocalChatDataSource(
+            context = context,
+            themePreferences = prefs,
+            initialProfile = googleUser,
+            persistSessionToPrefs = false,
+            prefsNameOverride = "test_unified_public_${System.nanoTime()}"
+        )
+        val unified = com.example.data.firebase.UnifiedChatDataSource(
+            primary = primaryStore,
+            publicStore = publicStore
+        )
+
+        val emittedEvents = mutableListOf<com.example.data.network.WebSocketFeedEvent>()
+        val collectJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            publicStore.outgoingFeedEvents.collect { emittedEvents.add(it) }
+        }
+
+        // Quick Entry user sends a message in their self chat & general room over WS relay
+        publicStore.recordIncomingWebSocketMessage(
+            com.example.data.network.WebSocketIncomingMessage(
+                id = "ws_shared_1",
+                chatId = "ws_room_general",
+                senderId = quickUser.uid,
+                senderName = quickUser.displayName,
+                senderHandle = quickUser.handle,
+                chatType = "group",
+                text = "رسالة عامة يراها الجميع",
+                timestampMillis = System.currentTimeMillis()
+            )
+        )
+        publicStore.recordIncomingWebSocketMessage(
+            com.example.data.network.WebSocketIncomingMessage(
+                id = "ws_self_pub_1",
+                chatId = "self_${quickUser.uid}",
+                senderId = quickUser.uid,
+                senderName = quickUser.displayName,
+                senderHandle = quickUser.handle,
+                chatType = "self",
+                text = "ملاحظة منشورة للعامة",
+                timestampMillis = System.currentTimeMillis()
+            )
+        )
+
+        // Google user should see both rooms and both messages immediately
+        val mergedChats = unified.observeChats(googleUser.uid).first()
+        assertTrue(mergedChats.any { it.id == "ws_room_general" })
+        assertTrue(mergedChats.any { it.id == "self_${quickUser.uid}" && it.title.contains(quickUser.displayName) })
+        assertTrue(unified.observeMessages(googleUser.uid, "ws_room_general").first().any { it.id == "ws_shared_1" })
+        assertTrue(unified.observeMessages(googleUser.uid, "self_${quickUser.uid}").first().any { it.id == "ws_self_pub_1" })
+
+        // Google user sends a message in ws_room_general -> routed cleanly to publicStore
+        val generalChat = mergedChats.first { it.id == "ws_room_general" }
+        unified.sendMessage(generalChat, googleUser.displayName, "رد من حساب جوجل", customMessageId = "g_reply_1")
+        assertTrue(publicStore.observeMessages(googleUser.uid, "ws_room_general").first().any { it.id == "g_reply_1" })
+
+        // Google user creates a social post -> persisted in primary AND emitted publicly to outgoingFeedEvents
+        val createdPost = unified.createSocialPost(
+            author = googleUser,
+            sectionType = "community",
+            caption = "منشور من جوجل للجميع"
+        ).getOrThrow()
+        assertTrue(unified.observeSocialPosts().first().any { it.id == createdPost.id })
+        assertTrue(emittedEvents.any { it.eventType == "social_post" && it.targetId == createdPost.id })
+
+        // Google user posts a status -> emitted publicly
+        unified.postRichStatus(googleUser, "حالة جوجل العامة", "#0B2559", emptyList()).getOrThrow()
+        assertTrue(emittedEvents.any { it.eventType == "status_post" && it.text == "حالة جوجل العامة" })
+
+        collectJob.cancel()
+    }
 }

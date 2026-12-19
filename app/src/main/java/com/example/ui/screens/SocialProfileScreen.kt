@@ -247,7 +247,7 @@ fun SocialProfileScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
-                                if (!userProfile?.handle.isNullOrBlank()) {
+                                userProfile?.handle?.takeIf { it.isNotBlank() }?.let { handleText ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = Icons.Filled.AlternateEmail,
@@ -257,16 +257,16 @@ fun SocialProfileScreen(
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = userProfile?.handle.orEmpty(),
+                                            text = handleText,
                                             style = MaterialTheme.typography.labelLarge,
                                             color = Color(0xFF93C5FD)
                                         )
                                     }
                                 }
-                                if (!userProfile?.about.isNullOrBlank()) {
+                                userProfile?.about?.takeIf { it.isNotBlank() }?.let { aboutText ->
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = userProfile?.about.orEmpty(),
+                                        text = aboutText,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color.White.copy(alpha = 0.85f),
                                         maxLines = 2,

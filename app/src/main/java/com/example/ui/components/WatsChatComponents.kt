@@ -327,7 +327,7 @@ fun formatChatTimestamp(timestamp: Timestamp?): String {
     val sameDay = now.get(Calendar.YEAR) == cal.get(Calendar.YEAR) &&
         now.get(Calendar.DAY_OF_YEAR) == cal.get(Calendar.DAY_OF_YEAR)
     if (sameDay) {
-        return SimpleDateFormat("h:mm a", Locale("ar")).format(date)
+        return SimpleDateFormat("h:mm a", Locale.forLanguageTag("ar")).format(date)
     }
     now.add(Calendar.DAY_OF_YEAR, -1)
     val yesterday = now.get(Calendar.YEAR) == cal.get(Calendar.YEAR) &&
@@ -338,7 +338,7 @@ fun formatChatTimestamp(timestamp: Timestamp?): String {
 
 fun formatMessageTime(timestamp: Timestamp?): String {
     val date = timestamp?.toDate() ?: Date()
-    return SimpleDateFormat("h:mm a", Locale("ar")).format(date)
+    return SimpleDateFormat("h:mm a", Locale.forLanguageTag("ar")).format(date)
 }
 
 fun formatMessageDayKey(timestamp: Timestamp?): String {
@@ -357,7 +357,7 @@ fun formatMessageDayLabel(timestamp: Timestamp?): String {
     val yesterday = now.get(Calendar.YEAR) == cal.get(Calendar.YEAR) &&
         now.get(Calendar.DAY_OF_YEAR) == cal.get(Calendar.DAY_OF_YEAR)
     if (yesterday) return "أمس"
-    return SimpleDateFormat("d MMMM yyyy", Locale("ar")).format(date)
+    return SimpleDateFormat("d MMMM yyyy", Locale.forLanguageTag("ar")).format(date)
 }
 
 fun formatDuration(seconds: Long): String {
