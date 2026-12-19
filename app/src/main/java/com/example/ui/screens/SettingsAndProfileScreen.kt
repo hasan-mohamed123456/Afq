@@ -27,7 +27,6 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.DoneAll
@@ -124,7 +123,6 @@ fun SettingsAndProfileScreen(
     onSaveWebSocketConfig: (url: String, enabled: Boolean) -> Unit = { _, _ -> },
     onUpdateProfile: (UserProfile, String, String, String, String?, () -> Unit) -> Unit,
     onCopyHandle: (String) -> Unit,
-    onLinkGoogleCloudClick: () -> Unit = {},
     onSignOutClick: () -> Unit,
     onBack: (() -> Unit)? = null,
     unifiedPrivacyConfig: UnifiedPrivacyConfig = UnifiedPrivacyConfig(),
@@ -280,24 +278,6 @@ fun SettingsAndProfileScreen(
             }
 
             item {
-                if (!isCloudBacked) {
-                    ListItem(
-                        headlineContent = { Text("مزامنة الحساب سحابياً عبر Google") },
-                        supportingContent = { Text("أنت تستخدم الجلسة الفورية المباشرة؛ اربط حساب Google للمزامنة السحابية بين الأجهزة.") },
-                        leadingContent = {
-                            Icon(
-                                Icons.Filled.CloudUpload,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        modifier = Modifier
-                            .clickable { onLinkGoogleCloudClick() }
-                            .testTag("upgrade_google_sync_button")
-                    )
-                    HorizontalDivider(color = watsColors.divider)
-                }
-
                 // Sticker Maker Studio
                 ListItem(
                     headlineContent = { Text("صانع الملصقات المدمج") },

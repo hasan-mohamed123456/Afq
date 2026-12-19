@@ -547,21 +547,33 @@ class ThemePreferences(context: Context) {
         val cleanId = identifier.trim()
         val cleanPassword = password.trim()
         if (cleanId.isEmpty() || cleanPassword.isEmpty()) {
-            return Result.failure(IllegalArgumentException("أدخل رقم الهاتف أو المعرّف وكلمة المرور"))
+            return Result.failure(IllegalArgumentException("أدخل اسم المستخدم أو الاسم مع كلمة المرور"))
         }
         val normalizedDigits = cleanId.filter { it.isDigit() }
         val normalizedHandle = cleanId.lowercase().removePrefix("@")
 
-        val prefsSnapshot = appContext.watsChatDataStore.data.first()
+        val prefsSnapshot = try {
+            appContext.watsChatDataStore.data.first()
+        } catch (e: Exception) {
+            return Result.failure(IllegalStateException("تعذر قراءة الحسابات المحفوظة على الجهاز"))
+        }
         val accounts = decodeAccountRecords(prefsSnapshot[Keys.REGISTERED_ACCOUNTS_JSON].orEmpty())
 
         val matched = accounts.firstOrNull { rec ->
             val phone = rec.profile.phoneNumber.orEmpty()
             val phoneDigits = phone.filter { it.isDigit() }
-            phone.equals(cleanId, ignoreCase = true) ||
-                (normalizedDigits.length >= 7 && phoneDigits.endsWith(normalizedDigits.takeLast(9))) ||
+            val matchesHandle = rec.profile.handle.isNotBlank() &&
                 rec.profile.handle.equals(normalizedHandle, ignoreCase = true)
-        } ?: return Result.failure(IllegalStateException("لا يوجد حساب مسجّل بهذه البيانات. يمكنك إنشاء حساب جديد."))
+            val matchesName = rec.profile.displayName.isNotBlank() &&
+                rec.profile.displayName.trim().equals(cleanId, ignoreCase = true)
+            val matchesEmail = !rec.profile.email.isNullOrBlank() &&
+                rec.profile.email.equals(cleanId, ignoreCase = true)
+            val matchesPhone = phone.isNotBlank() && (
+                phone.equals(cleanId, ignoreCase = true) ||
+                    (normalizedDigits.length >= 7 && phoneDigits.endsWith(normalizedDigits.takeLast(9)))
+                )
+            matchesHandle || matchesName || matchesEmail || matchesPhone
+        } ?: return Result.failure(IllegalStateException("لا يوجد حساب مسجّل بهذه البيانات على هذا الجهاز. يمكنك إنشاء حساب جديد أو استخدام الدخول الفوري."))
 
         val computed = hashPassword(matched.salt, cleanPassword)
         if (!constantTimeEquals(computed, matched.passwordHash)) {

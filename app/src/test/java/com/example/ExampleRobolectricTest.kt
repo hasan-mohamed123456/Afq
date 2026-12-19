@@ -245,7 +245,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `auth screen instant registration enters app immediately with name and phone`() {
+    fun `auth screen instant registration enters app immediately without phone number`() {
         var registeredProfile: UserProfile? = null
         var capturedPassword: String? = null
         composeRule.setContent {
@@ -263,8 +263,10 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("auth_tab_signup").performScrollTo().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("phone_number_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("send_otp_button").assertDoesNotExist()
         composeRule.onNodeWithTag("auth_name_input").performScrollTo().performTextInput("حسن محمد")
-        composeRule.onNodeWithTag("phone_number_input").performScrollTo().performTextInput("07701234567")
+        composeRule.onNodeWithTag("signup_handle_input").performScrollTo().performTextInput("hasan_99")
         composeRule.onNodeWithTag("signup_password_input").performScrollTo().performTextInput("secret123")
         composeRule.onNodeWithTag("signup_confirm_password_input").performScrollTo().performTextInput("secret123")
         composeRule.waitForIdle()
@@ -272,7 +274,8 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
 
         assertEquals("حسن محمد", registeredProfile?.displayName)
-        assertEquals("+9647701234567", registeredProfile?.phoneNumber)
+        assertEquals(null, registeredProfile?.phoneNumber)
+        assertEquals("hasan_99", registeredProfile?.handle)
         assertEquals("secret123", capturedPassword)
     }
 
@@ -313,8 +316,9 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("signin_submit_button").performScrollTo().performClick()
         composeRule.waitForIdle()
 
-        assertEquals("+9647709998877", attemptedId)
+        assertEquals("zainab_k", attemptedId)
         assertEquals("wrongpw", attemptedPassword)
+        composeRule.onNodeWithTag("auth_error_banner").assertIsDisplayed()
         composeRule.onNodeWithText("كلمة المرور غير صحيحة").assertIsDisplayed()
 
         // Switch to Create Account via bottom link
@@ -322,11 +326,9 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("signup_password_input").assertExists()
 
-        // Switch back and sign in with valid password
+        // Switch back
         composeRule.onNodeWithTag("switch_to_signin_link").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("signin_password_input").performScrollTo().performTextInput("1")
-        // Clear by typing fresh on a fresh composition or verify error banner stays distinct; test Preferences hashing below
         assertEquals(null, signedInProfile)
     }
 
@@ -358,42 +360,33 @@ class ExampleRobolectricTest {
             assertEquals("u_auth_test_1", okByHandle.getOrNull()?.uid)
 
             prefs.clearLocalSession()
+
+            val okByDisplayName = prefs.signInWithAccount("علي حسن", "mypassword9")
+            assertTrue(okByDisplayName.isSuccess)
+            assertEquals("u_auth_test_1", okByDisplayName.getOrNull()?.uid)
+
+            prefs.clearLocalSession()
         }
     }
 
     @Test
-    fun `auth screen exposes facebook instagram github and social sign in providers`() {
-        val clickedProviders = mutableListOf<com.example.auth.SocialAuthProvider>()
+    fun `auth screen exposes working entry options and omits unconfigured providers`() {
         composeRule.setContent {
             WatsChatTheme {
-                com.example.ui.auth.AuthScreen(
-                    onAuthSuccess = {},
-                    onSocialSignInOverride = { clickedProviders.add(it) }
-                )
+                com.example.ui.auth.AuthScreen(onAuthSuccess = {})
             }
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("social_auth_facebook").performScrollTo().performClick()
-        composeRule.onNodeWithTag("social_auth_instagram").performScrollTo().performClick()
-        composeRule.onNodeWithTag("social_auth_github").performScrollTo().performClick()
-        composeRule.onNodeWithTag("social_auth_x").performScrollTo().performClick()
-        composeRule.onNodeWithTag("social_auth_apple").performScrollTo().performClick()
-        composeRule.onNodeWithTag("social_auth_microsoft").performScrollTo().performClick()
-        composeRule.waitForIdle()
-
-        assertEquals(
-            listOf(
-                com.example.auth.SocialAuthProvider.FACEBOOK,
-                com.example.auth.SocialAuthProvider.INSTAGRAM,
-                com.example.auth.SocialAuthProvider.GITHUB,
-                com.example.auth.SocialAuthProvider.TWITTER,
-                com.example.auth.SocialAuthProvider.APPLE,
-                com.example.auth.SocialAuthProvider.MICROSOFT
-            ),
-            clickedProviders
-        )
+        composeRule.onNodeWithTag("quick_one_tap_enter_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("google_sign_in_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("social_auth_facebook").assertDoesNotExist()
+        composeRule.onNodeWithTag("social_auth_instagram").assertDoesNotExist()
+        composeRule.onNodeWithTag("social_auth_github").assertDoesNotExist()
+        composeRule.onNodeWithTag("social_auth_x").assertDoesNotExist()
+        composeRule.onNodeWithTag("social_auth_apple").assertDoesNotExist()
+        composeRule.onNodeWithTag("social_auth_microsoft").assertDoesNotExist()
+        composeRule.onNodeWithTag("signin_otp_button").assertDoesNotExist()
 
         val unconfiguredMsg = com.example.auth.mapSocialOAuthError(
             com.example.auth.SocialAuthProvider.GITHUB,
@@ -1400,7 +1393,7 @@ class ExampleRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("quick_one_tap_enter_button").assertExists()
-        composeRule.onNodeWithTag("google_sign_in_button").assertExists()
+        composeRule.onNodeWithTag("google_sign_in_button").assertDoesNotExist()
     }
 
     @Test

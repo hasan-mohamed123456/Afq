@@ -147,6 +147,9 @@ fun shouldFallbackToGoogleWebOAuth(errorMessage: String?): Boolean {
     if (msg.isBlank()) return false
     return msg.contains("28444") ||
         msg.contains("28436") ||
+        msg.contains("28404") ||
+        msg.contains("28405") ||
+        msg.contains("12500") ||
         msg.contains("[10]") ||
         msg.contains("[16]") ||
         msg.contains("developer", ignoreCase = true) ||
@@ -155,7 +158,10 @@ fun shouldFallbackToGoogleWebOAuth(errorMessage: String?): Boolean {
         msg.contains("no credential", ignoreCase = true) ||
         msg.contains("not available", ignoreCase = true) ||
         msg.contains("reauth", ignoreCase = true) ||
-        msg.contains("mismatched", ignoreCase = true)
+        msg.contains("mismatched", ignoreCase = true) ||
+        msg.contains("configuration", ignoreCase = true) ||
+        msg.contains("sha", ignoreCase = true) ||
+        msg.contains("interrupt", ignoreCase = true)
 }
 
 private suspend fun signInWithGoogleWebOAuth(

@@ -121,7 +121,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
-import com.example.auth.onGoogleSignInClicked
 import com.example.auth.safeCurrentUser
 import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOut
@@ -1369,36 +1368,6 @@ private fun AuthenticatedWatsChatShell(
                             onCopyHandle = { handle ->
                                 scope.launch {
                                     snackbarHostState.showSnackbar("تم نسخ المعرّف @$handle")
-                                }
-                            },
-                            onLinkGoogleCloudClick = {
-                                scope.launch {
-                                    profile?.let {
-                                        themePreferences.savePendingRegistration(
-                                            name = it.displayName,
-                                            phone = it.phoneNumber,
-                                            photoBase64 = it.photoBase64
-                                        )
-                                    }
-                                    onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onAuthSuccess = {
-                                            scope.launch {
-                                                themePreferences.clearLocalSession()
-                                                snackbarHostState.showSnackbar("تم ربط حسابك السحابي بنجاح")
-                                            }
-                                        },
-                                        onAuthError = { msg ->
-                                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                                        },
-                                        scope = scope,
-                                        onAuthCancelled = { _ ->
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("تعذر فتح حساب Google على هذا الجهاز حالياً")
-                                            }
-                                        }
-                                    )
                                 }
                             },
                             onSignOutClick = {
