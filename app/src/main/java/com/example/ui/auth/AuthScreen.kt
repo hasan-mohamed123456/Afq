@@ -53,7 +53,10 @@ import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
@@ -65,6 +68,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -82,9 +86,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -92,8 +98,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.SocialAuthProvider
+import com.example.auth.checkPendingOAuthSignIn
+import com.example.auth.getAppSigningSha1
+import com.example.auth.onGoogleSignInClicked
+import com.example.auth.onGoogleWebOAuthClicked
 import com.example.data.model.UserProfile
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.compressAvatarToBase64
@@ -122,12 +133,16 @@ fun AuthScreen(
     onSocialSignInOverride: ((SocialAuthProvider) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var authMode by remember(initialMode) { mutableStateOf(initialMode) }
     var isSigningIn by remember { mutableStateOf(false) }
+    var isGoogleBusy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showGoogleBrowserHint by remember { mutableStateOf(false) }
 
     // Sign In fields
     var signInIdentifier by remember { mutableStateOf("") }
@@ -157,10 +172,44 @@ fun AuthScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        val pending = checkPendingOAuthSignIn()
+        if (pending.getOrNull() == true) {
+            onAuthSuccess()
+        } else if (pending.isFailure) {
+            errorMessage = pending.exceptionOrNull()?.localizedMessage
+                ?: "تعذر إكمال تسجيل الدخول عبر Google، أعد المحاولة."
+            showGoogleBrowserHint = true
+        }
+    }
+
     LaunchedEffect(errorMessage) {
         if (errorMessage != null) {
             scrollState.animateScrollTo(0)
         }
+    }
+
+    val triggerGoogleWebOAuth = {
+        errorMessage = null
+        showGoogleBrowserHint = false
+        isGoogleBusy = true
+        onGoogleWebOAuthClicked(
+            context = context,
+            onAuthSuccess = {
+                isGoogleBusy = false
+                onAuthSuccess()
+            },
+            onAuthError = { msg ->
+                isGoogleBusy = false
+                errorMessage = msg
+                showGoogleBrowserHint = true
+            },
+            scope = scope,
+            onAuthCancelled = {
+                isGoogleBusy = false
+                errorMessage = "تم إلغاء نافذة تسجيل الدخول عبر Google."
+            }
+        )
     }
 
     Box(
@@ -351,9 +400,108 @@ fun AuthScreen(
                         )
                     }
 
+                    // Google Cloud Sign-In + Reliable Browser Fallback (grouped tightly)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                errorMessage = null
+                                showGoogleBrowserHint = false
+                                isGoogleBusy = true
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = {
+                                        isGoogleBusy = false
+                                        onAuthSuccess()
+                                    },
+                                    onAuthError = { msg ->
+                                        isGoogleBusy = false
+                                        errorMessage = msg
+                                        showGoogleBrowserHint = true
+                                    },
+                                    scope = scope,
+                                    onAuthCancelled = { note ->
+                                        isGoogleBusy = false
+                                        if (!note.isNullOrBlank()) {
+                                            errorMessage = note
+                                            showGoogleBrowserHint = true
+                                        }
+                                    }
+                                )
+                            },
+                            enabled = !isSigningIn && !isGoogleBusy,
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("google_sign_in_button")
+                        ) {
+                            if (isGoogleBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Cloud,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "الدخول عبر Google (مزامنة أونلاين)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // Reliable direct browser OAuth fallback (bypasses SHA-1 Credential Manager issues)
+                        TextButton(
+                            onClick = triggerGoogleWebOAuth,
+                            enabled = !isSigningIn && !isGoogleBusy,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("google_web_oauth_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Language,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "دخول Google عبر المتصفح (بديل موثوق)",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
                     // Always-visible error banner directly below primary actions
                     AnimatedVisibility(visible = errorMessage != null) {
-                        ErrorBanner(errorMessage.orEmpty())
+                        val currentErr = errorMessage.orEmpty()
+                        val sha1Value = remember(context, currentErr) {
+                            if (currentErr.contains("SHA-1", ignoreCase = true)) getAppSigningSha1(context) else null
+                        }
+                        ErrorBanner(
+                            message = currentErr,
+                            showBrowserFallback = showGoogleBrowserHint,
+                            onTryBrowserFallback = triggerGoogleWebOAuth,
+                            sha1ToCopy = sha1Value,
+                            onCopySha1 = { sha ->
+                                clipboard.setText(AnnotatedString(sha))
+                                errorMessage = "تم نسخ بصمة التوقيع SHA-1 ($sha). أضفها في Firebase أو استخدم زر «الدخول عبر المتصفح»."
+                            }
+                        )
                     }
 
                     // Segmented Mode Toggle: Sign In vs Create Account
@@ -839,7 +987,13 @@ private fun AuthModeTabButton(
 }
 
 @Composable
-private fun ErrorBanner(message: String) {
+private fun ErrorBanner(
+    message: String,
+    showBrowserFallback: Boolean = false,
+    onTryBrowserFallback: (() -> Unit)? = null,
+    sha1ToCopy: String? = null,
+    onCopySha1: ((String) -> Unit)? = null
+) {
     Surface(
         color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
@@ -848,24 +1002,59 @@ private fun ErrorBanner(message: String) {
             .fillMaxWidth()
             .testTag("auth_error_banner")
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Filled.ErrorOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = message,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Start,
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if ((showBrowserFallback && onTryBrowserFallback != null) || (!sha1ToCopy.isNullOrBlank() && onCopySha1 != null)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (showBrowserFallback && onTryBrowserFallback != null) {
+                        TextButton(
+                            onClick = onTryBrowserFallback,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("auth_error_browser_fallback_button")
+                        ) {
+                            Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("فتح عبر المتصفح", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (!sha1ToCopy.isNullOrBlank() && onCopySha1 != null) {
+                        TextButton(
+                            onClick = { onCopySha1(sha1ToCopy) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("auth_error_copy_sha1_button")
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("نسخ SHA-1", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
         }
     }
 }

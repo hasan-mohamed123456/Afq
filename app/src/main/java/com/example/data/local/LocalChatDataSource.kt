@@ -2,8 +2,11 @@ package com.example.data.local
 
 import android.content.Context
 import com.example.data.firebase.ChatDataSource
+import com.example.data.firebase.MAX_MESSAGES_PER_CHAT
 import com.example.data.firebase.MessageContentDraft
+import com.example.data.firebase.retainLatestMessages
 import com.example.data.model.CallRecord
+import com.example.data.model.CallSignal
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
 import com.example.data.model.Contact
@@ -203,7 +206,7 @@ class LocalChatDataSource(
             contactUid = uid,
             handle = clean,
             displayName = displayName,
-            about = "متاح للدردشة الفورية عبر WebSocket",
+            about = "جهة اتصال محلية (تتطلب WebSocket أو حساباً سحابياً للتراسل المباشر)",
             blocked = false,
             createdAt = Timestamp.now(),
             updatedAt = Timestamp.now()
@@ -658,7 +661,10 @@ class LocalChatDataSource(
         val currentMap = messagesFlow.value.toMutableMap()
         val existingList = currentMap[chat.id].orEmpty()
         if (existingList.none { it.id == msgId }) {
-            currentMap[chat.id] = existingList + msg
+            val ordered = (existingList + msg).sortedWith(
+                compareBy<ChatMessage> { it.createdAt ?: Timestamp(0, 0) }.thenBy { it.id }
+            )
+            currentMap[chat.id] = retainLatestMessages(ordered, MAX_MESSAGES_PER_CHAT)
             messagesFlow.value = currentMap
             persistMessages()
         }
@@ -697,7 +703,10 @@ class LocalChatDataSource(
             createdAt = ts,
             updatedAt = ts
         )
-        currentMap[incoming.chatId] = existing + msg
+        val ordered = (existing + msg).sortedWith(
+            compareBy<ChatMessage> { it.createdAt ?: Timestamp(0, 0) }.thenBy { it.id }
+        )
+        currentMap[incoming.chatId] = retainLatestMessages(ordered, MAX_MESSAGES_PER_CHAT)
         messagesFlow.value = currentMap
         persistMessages()
 
@@ -945,6 +954,22 @@ class LocalChatDataSource(
         return Result.success(call)
     }
 
+    override suspend fun answerCall(callId: String): Result<Unit> {
+        callsFlow.value = callsFlow.value.map {
+            if (it.id == callId) it.copy(status = "connected", updatedAt = Timestamp.now()) else it
+        }
+        persistCalls()
+        return Result.success(Unit)
+    }
+
+    override suspend fun rejectCall(callId: String): Result<Unit> {
+        callsFlow.value = callsFlow.value.map {
+            if (it.id == callId) it.copy(status = "missed", updatedAt = Timestamp.now()) else it
+        }
+        persistCalls()
+        return Result.success(Unit)
+    }
+
     override suspend fun endCall(callId: String, durationSeconds: Long): Result<Unit> {
         callsFlow.value = callsFlow.value.map {
             if (it.id == callId) it.copy(status = "ended", durationSeconds = durationSeconds) else it
@@ -953,9 +978,29 @@ class LocalChatDataSource(
         return Result.success(Unit)
     }
 
+    private val callSignalsFlow = MutableStateFlow<Map<String, List<CallSignal>>>(emptyMap())
+
     override suspend fun deleteCall(callId: String): Result<Unit> {
         callsFlow.value = callsFlow.value.filterNot { it.id == callId }
+        callSignalsFlow.value = callSignalsFlow.value - callId
         persistCalls()
+        return Result.success(Unit)
+    }
+
+    override fun observeCallSignals(callId: String): Flow<List<CallSignal>> =
+        callSignalsFlow.map { it[callId].orEmpty() }
+
+    override suspend fun sendCallSignal(callId: String, signal: CallSignal): Result<Unit> {
+        val id = signal.id.ifBlank { "sig_${UUID.randomUUID().toString().take(8)}" }
+        val stored = signal.copy(id = id, senderId = profileFlow.value.uid, createdAt = Timestamp.now())
+        val map = callSignalsFlow.value.toMutableMap()
+        map[callId] = (map[callId].orEmpty() + stored)
+        callSignalsFlow.value = map
+        return Result.success(Unit)
+    }
+
+    override suspend fun clearCallSignals(callId: String): Result<Unit> {
+        callSignalsFlow.value = callSignalsFlow.value - callId
         return Result.success(Unit)
     }
 
@@ -1070,7 +1115,7 @@ class LocalChatDataSource(
             buildMap {
                 root.keys().forEach { chatId ->
                     val arr = root.getJSONArray(chatId)
-                    put(chatId, List(arr.length()) { i ->
+                    val parsed = List(arr.length()) { i ->
                         val o = arr.getJSONObject(i)
                         val ts = Timestamp(Date(o.optLong("createdAt", System.currentTimeMillis())))
                         val pollVotesObj = o.optJSONObject("pollVotes")
@@ -1130,7 +1175,10 @@ class LocalChatDataSource(
                             createdAt = ts,
                             updatedAt = ts
                         )
-                    })
+                    }.sortedWith(
+                        compareBy<ChatMessage> { it.createdAt ?: Timestamp(0, 0) }.thenBy { it.id }
+                    )
+                    put(chatId, retainLatestMessages(parsed, MAX_MESSAGES_PER_CHAT))
                 }
             }
         } catch (_: Exception) {
@@ -1142,7 +1190,7 @@ class LocalChatDataSource(
         val root = JSONObject()
         messagesFlow.value.forEach { (chatId, list) ->
             val arr = JSONArray()
-            list.takeLast(200).forEach { m ->
+            retainLatestMessages(list, MAX_MESSAGES_PER_CHAT).forEach { m ->
                 arr.put(JSONObject().apply {
                     put("id", m.id)
                     put("senderId", m.senderId)

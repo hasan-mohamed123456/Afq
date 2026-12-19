@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -59,7 +63,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +73,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.example.data.model.CallSignal
+import com.example.data.model.TurnServerConfig
+import com.example.data.network.WebRtcCallManager
+import com.example.data.network.WebRtcCallState
+import com.example.data.network.WebRtcMediaStatus
+import kotlinx.coroutines.flow.Flow
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -323,11 +341,108 @@ fun CallsScreen(
 fun ActiveCallDialog(
     call: CallRecord,
     currentUserId: String,
+    isCloudBacked: Boolean = true,
     protectCallIp: Boolean = true,
+    turnServerConfig: TurnServerConfig = TurnServerConfig(),
+    observeCallSignals: ((String) -> Flow<List<CallSignal>>)? = null,
+    sendCallSignal: (suspend (String, CallSignal) -> Result<Unit>)? = null,
     onEndCall: (durationSeconds: Long) -> Unit
 ) {
+    val context = LocalContext.current
     val peerName = if (call.callerId == currentUserId) call.receiverName else call.callerName
-    var isConnected by remember(call.id) { mutableStateOf(false) }
+    val isCaller = call.callerId == currentUserId
+    val usesRemoteSignaling = isCloudBacked && call.callerId != call.receiverId
+    val usesWebRtc = usesRemoteSignaling && observeCallSignals != null && sendCallSignal != null
+
+    var permissionsChecked by remember(call.id) { mutableStateOf(!usesWebRtc) }
+    var hasAudioPermission by remember(call.id) {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasCameraPermission by remember(call.id) {
+        mutableStateOf(
+            call.callType != "video" ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasAudioPermission = result[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = call.callType != "video" ||
+            result[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        permissionsChecked = true
+    }
+
+    LaunchedEffect(call.id, usesWebRtc) {
+        if (usesWebRtc) {
+            val needed = buildList {
+                if (!hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
+                if (call.callType == "video" && !hasCameraPermission) add(Manifest.permission.CAMERA)
+            }
+            if (needed.isEmpty()) {
+                permissionsChecked = true
+            } else {
+                permissionLauncher.launch(needed.toTypedArray())
+            }
+        }
+    }
+
+    val rtcManager = remember(call.id, usesWebRtc) {
+        if (usesWebRtc && observeCallSignals != null && sendCallSignal != null) {
+            runCatching {
+                WebRtcCallManager(
+                    context = context,
+                    callId = call.id,
+                    currentUserId = currentUserId,
+                    isCaller = isCaller,
+                    isVideoCall = call.callType == "video",
+                    turnServerConfig = turnServerConfig,
+                    observeSignals = observeCallSignals,
+                    sendSignal = sendCallSignal
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(rtcManager, permissionsChecked) {
+        if (rtcManager != null && permissionsChecked) {
+            rtcManager.start(
+                hasAudioPermission = hasAudioPermission,
+                hasCameraPermission = hasCameraPermission
+            )
+        }
+        onDispose {
+            // Only dispose when leaving the call dialog
+        }
+    }
+
+    DisposableEffect(rtcManager) {
+        onDispose {
+            rtcManager?.close()
+        }
+    }
+
+    val rtcState by (rtcManager?.state ?: remember {
+        kotlinx.coroutines.flow.MutableStateFlow(WebRtcCallState())
+    }).collectAsState()
+
+    var localConnected by remember(call.id) { mutableStateOf(call.status == "connected") }
+    val isConnected = if (usesRemoteSignaling) {
+        call.status == "connected" || rtcState.status == WebRtcMediaStatus.CONNECTED
+    } else {
+        localConnected
+    }
     var elapsedSeconds by remember(call.id) { mutableLongStateOf(0L) }
     var muted by remember { mutableStateOf(false) }
     var speakerOn by remember { mutableStateOf(call.callType == "video") }
@@ -347,12 +462,19 @@ fun ActiveCallDialog(
         label = "wave_scale"
     )
 
-    LaunchedEffect(call.id) {
-        delay(1400L)
-        isConnected = true
-        while (true) {
-            delay(1000L)
-            elapsedSeconds++
+    LaunchedEffect(call.id, usesRemoteSignaling) {
+        if (!usesRemoteSignaling && !localConnected) {
+            delay(1200L)
+            localConnected = true
+        }
+    }
+
+    LaunchedEffect(call.id, isConnected) {
+        if (isConnected) {
+            while (true) {
+                delay(1000L)
+                elapsedSeconds++
+            }
         }
     }
 
@@ -372,11 +494,34 @@ fun ActiveCallDialog(
                         }
                     )
                 )
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(24.dp)
         ) {
+            val remoteTrack = rtcState.remoteVideoTrack
+            if (call.callType == "video" && remoteTrack != null && rtcManager != null) {
+                WebRtcVideoSurfaceView(
+                    track = remoteTrack,
+                    eglBaseContext = rtcManager.eglBase.eglBaseContext,
+                    mirror = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.52f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.62f)
+                                )
+                            )
+                        )
+                )
+            }
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
@@ -430,9 +575,29 @@ fun ActiveCallDialog(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (!isConnected) "جارٍ الاتصال..." else "متصل • ${formatDuration(elapsedSeconds)}",
+                        text = when {
+                            !isConnected && usesRemoteSignaling -> "جارٍ الرنين لدى الطرف الآخر..."
+                            !isConnected -> "جارٍ الاتصال..."
+                            rtcState.status == WebRtcMediaStatus.CONNECTED -> "${rtcState.statusMessage} • ${formatDuration(elapsedSeconds)}"
+                            usesRemoteSignaling -> "إشارة متصلة سحابياً • ${formatDuration(elapsedSeconds)}"
+                            else -> "متصل محلياً • ${formatDuration(elapsedSeconds)}"
+                        },
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color(0xFF38BDF8)
+                        color = Color(0xFF38BDF8),
+                        modifier = Modifier.testTag("active_call_status_text")
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = when {
+                            rtcManager != null && rtcState.status == WebRtcMediaStatus.FAILED -> rtcState.statusMessage
+                            rtcManager != null -> rtcState.serversSummary
+                            usesRemoteSignaling -> "خوادم مجانية: Google + Cloudflare STUN • بث مباشر WebRTC"
+                            else -> "وضع محلي • سجّل الدخول بحساب Google لإجراء مكالمات حقيقية مجاناً"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (rtcState.status == WebRtcMediaStatus.FAILED) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.72f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
 
                     if (call.callType != "video" && !muted) {
@@ -469,26 +634,36 @@ fun ActiveCallDialog(
                                 .size(width = 104.dp, height = 140.dp)
                                 .border(1.5.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (cameraEnabled) Icons.Filled.Person else Icons.Filled.VideocamOff,
-                                    contentDescription = "معاينة الكاميرا",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(36.dp)
+                            val localTrack = rtcState.localVideoTrack
+                            if (cameraEnabled && localTrack != null && rtcManager != null) {
+                                WebRtcVideoSurfaceView(
+                                    track = localTrack,
+                                    eglBaseContext = rtcManager.eglBase.eglBaseContext,
+                                    mirror = frontCamera,
+                                    modifier = Modifier.fillMaxSize()
                                 )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = if (!cameraEnabled) "الكاميرا متوقفة"
-                                    else if (frontCamera) "كاميرا أمامية"
-                                    else "كاميرا خلفية",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.8f),
-                                    textAlign = TextAlign.Center
-                                )
+                            } else {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (cameraEnabled) Icons.Filled.Person else Icons.Filled.VideocamOff,
+                                        contentDescription = "معاينة الكاميرا",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = if (!cameraEnabled) "الكاميرا متوقفة"
+                                        else if (frontCamera) "كاميرا أمامية"
+                                        else "كاميرا خلفية",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.8f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }
@@ -509,7 +684,10 @@ fun ActiveCallDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = { speakerOn = !speakerOn },
+                            onClick = {
+                                speakerOn = !speakerOn
+                                rtcManager?.setSpeakerOn(speakerOn)
+                            },
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(CircleShape)
@@ -524,7 +702,10 @@ fun ActiveCallDialog(
 
                         if (call.callType == "video") {
                             IconButton(
-                                onClick = { cameraEnabled = !cameraEnabled },
+                                onClick = {
+                                    cameraEnabled = !cameraEnabled
+                                    rtcManager?.setCameraEnabled(cameraEnabled)
+                                },
                                 modifier = Modifier
                                     .size(50.dp)
                                     .clip(CircleShape)
@@ -537,7 +718,10 @@ fun ActiveCallDialog(
                                 )
                             }
                             IconButton(
-                                onClick = { frontCamera = !frontCamera },
+                                onClick = {
+                                    frontCamera = !frontCamera
+                                    rtcManager?.switchCamera()
+                                },
                                 modifier = Modifier
                                     .size(50.dp)
                                     .clip(CircleShape)
@@ -581,7 +765,10 @@ fun ActiveCallDialog(
                         }
 
                         IconButton(
-                            onClick = { muted = !muted },
+                            onClick = {
+                                muted = !muted
+                                rtcManager?.setMuted(muted)
+                            },
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(CircleShape)
@@ -616,4 +803,176 @@ fun ActiveCallDialog(
             }
         }
     }
+}
+
+@Composable
+fun IncomingCallDialog(
+    call: CallRecord,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "incoming_call_pulse")
+    val ringAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(700),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ring_alpha"
+    )
+
+    Dialog(
+        onDismissRequest = onDecline,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = if (call.callType == "video") {
+                            listOf(Color(0xFF0A2E2A), Color(0xFF091217))
+                        } else {
+                            listOf(Color(0xFF075E54), Color(0xFF0B141A))
+                        }
+                    )
+                )
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(24.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(top = 48.dp)
+                ) {
+                    Text(
+                        text = if (call.callType == "video") "مكالمة فيديو واردة" else "مكالمة صوتية واردة",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color(0xFF38BDF8).copy(alpha = ringAlpha),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(28.dp))
+                    UserAvatar(name = call.callerName.ifBlank { "مستخدم" }, size = 120.dp)
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Text(
+                        text = call.callerName.ifBlank { "مستخدم أفق" },
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "جارٍ الرنين عبر المزامنة السحابية...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.78f),
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 36.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Surface(
+                            onClick = onDecline,
+                            shape = CircleShape,
+                            color = CallDeclineRed,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .testTag("incoming_call_decline_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.CallEnd,
+                                    contentDescription = "رفض المكالمة",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "رفض",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Surface(
+                            onClick = onAccept,
+                            shape = CircleShape,
+                            color = Color(0xFF22C55E),
+                            modifier = Modifier
+                                .size(64.dp)
+                                .testTag("incoming_call_accept_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (call.callType == "video") Icons.Filled.Videocam else Icons.Filled.Call,
+                                    contentDescription = "قبول المكالمة",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "رد",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebRtcVideoSurfaceView(
+    track: VideoTrack,
+    eglBaseContext: org.webrtc.EglBase.Context,
+    mirror: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val renderer = remember(eglBaseContext) {
+        SurfaceViewRenderer(context).apply {
+            init(eglBaseContext, null)
+            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+            setEnableHardwareScaler(true)
+        }
+    }
+
+    DisposableEffect(renderer, track) {
+        track.addSink(renderer)
+        onDispose {
+            runCatching { track.removeSink(renderer) }
+        }
+    }
+
+    DisposableEffect(renderer) {
+        onDispose {
+            runCatching { renderer.release() }
+        }
+    }
+
+    AndroidView(
+        factory = { renderer },
+        update = { view ->
+            view.setMirror(mirror)
+        },
+        modifier = modifier
+    )
 }

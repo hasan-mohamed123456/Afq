@@ -1066,6 +1066,22 @@ fun ChatInfoBottomSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat_retention_info_banner")
+            ) {
+                Text(
+                    text = "الاحتفاظ التلقائي: يتم حفظ آخر ${com.example.data.firebase.MAX_MESSAGES_PER_CHAT} رسالة وحذف الرسائل الأقدم تلقائياً.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                )
+            }
+
             if (chat.chatType == "channel") {
                 Spacer(modifier = Modifier.height(6.dp))
                 Surface(

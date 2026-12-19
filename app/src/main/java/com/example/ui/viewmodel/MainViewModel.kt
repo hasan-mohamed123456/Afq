@@ -6,7 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.ChatDataSource
 import com.example.data.firebase.MessageContentDraft
 import com.example.data.model.CallRecord
+import com.example.data.model.CallSignal
 import com.example.data.model.ChatThread
+import com.example.data.model.TurnServerConfig
 import com.example.data.model.ChatWallpaperPreset
 import com.example.data.model.ConnectedDeviceSession
 import com.example.data.model.Contact
@@ -39,7 +41,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -66,6 +70,11 @@ class MainViewModel(
 
     private val _activeCall = MutableStateFlow<CallRecord?>(null)
     val activeCall: StateFlow<CallRecord?> = _activeCall.asStateFlow()
+
+    private val _incomingCall = MutableStateFlow<CallRecord?>(null)
+    val incomingCall: StateFlow<CallRecord?> = _incomingCall.asStateFlow()
+
+    private val dismissedIncomingCallIds = mutableSetOf<String>()
 
     private val _isActionBusy = MutableStateFlow(false)
     val isActionBusy: StateFlow<Boolean> = _isActionBusy.asStateFlow()
@@ -102,6 +111,9 @@ class MainViewModel(
 
     val webSocketEnabled: StateFlow<Boolean> = themePreferences.webSocketEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), false)
+
+    val turnServerConfig: StateFlow<TurnServerConfig> = themePreferences.turnServerConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), TurnServerConfig())
 
     val smartDndMode: StateFlow<SmartDndMode> = themePreferences.smartDndMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), SmartDndMode.OFF)
@@ -162,6 +174,7 @@ class MainViewModel(
         .toUiState("تعذر تحميل الحالات")
 
     val calls: StateFlow<UiState<List<CallRecord>>> = repository.observeCalls(currentUserId)
+        .onEach { list -> syncCallSignaling(list) }
         .toUiState("تعذر تحميل سجل المكالمات")
 
     val socialPosts: StateFlow<UiState<List<SocialPost>>> = repository.observeSocialPosts()
@@ -275,6 +288,19 @@ class MainViewModel(
 
     fun setWebSocketConfig(url: String, enabled: Boolean) {
         viewModelScope.launch { themePreferences.setWebSocketConfig(url, enabled) }
+    }
+
+    fun setTurnServerConfig(config: TurnServerConfig) {
+        viewModelScope.launch {
+            themePreferences.setTurnServerConfig(config)
+            _events.tryEmit(
+                if (config.isConfigured) {
+                    "تم حفظ خادم TURN المخصّص بجانب خوادم STUN المجانية"
+                } else {
+                    "سيتم استخدام خوادم Google وCloudflare STUN المجانية تلقائياً"
+                }
+            )
+        }
     }
 
     fun setSmartDndConfig(mode: SmartDndMode, autoReply: String) {
@@ -623,7 +649,10 @@ class MainViewModel(
             )
             repository.getOrCreateDirectChat(myProfile, contact)
                 .onSuccess { chatId ->
-                    val chat = ChatThread(
+                    val existingChat = runCatching {
+                        repository.observeChat(myProfile.uid, chatId).firstOrNull()
+                    }.getOrNull()
+                    val chat = existingChat ?: ChatThread(
                         id = chatId,
                         chatType = "direct",
                         memberUids = listOf(myProfile.uid, status.userId).distinct()
@@ -636,8 +665,13 @@ class MainViewModel(
                             text = "رد على حالتك (${status.text.take(40)}): $clean"
                         )
                     )
-                    _events.tryEmit("تم إرسال الرد على الحالة")
-                    onReplied(chatId)
+                        .onSuccess {
+                            _events.tryEmit("تم إرسال الرد على الحالة")
+                            onReplied(chatId)
+                        }
+                        .onFailure {
+                            _events.tryEmit(it.localizedMessage ?: "تعذر إرسال الرد")
+                        }
                 }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر إرسال الرد") }
         }
@@ -657,6 +691,40 @@ class MainViewModel(
         }
     }
 
+    private fun syncCallSignaling(list: List<CallRecord>) {
+        val currentActive = _activeCall.value
+        if (currentActive != null) {
+            val remote = list.firstOrNull { it.id == currentActive.id }
+            if (remote != null) {
+                when (remote.status) {
+                    "ended" -> {
+                        _activeCall.value = null
+                        _events.tryEmit("تم إنهاء المكالمة")
+                    }
+                    "missed" -> {
+                        _activeCall.value = null
+                        _events.tryEmit("لم يتم الرد على المكالمة")
+                    }
+                    else -> {
+                        if (remote.status != currentActive.status ||
+                            remote.durationSeconds != currentActive.durationSeconds
+                        ) {
+                            _activeCall.value = remote
+                        }
+                    }
+                }
+            }
+        }
+
+        val ringing = list.firstOrNull {
+            it.receiverId == currentUserId &&
+                it.callerId != currentUserId &&
+                it.status == "ringing" &&
+                it.id !in dismissedIncomingCallIds
+        }
+        _incomingCall.value = if (_activeCall.value == null) ringing else null
+    }
+
     fun startCall(
         profile: UserProfile,
         receiverUid: String,
@@ -665,17 +733,51 @@ class MainViewModel(
     ) {
         viewModelScope.launch {
             repository.startCall(profile, receiverUid, receiverName, callType)
-                .onSuccess { call -> _activeCall.value = call }
+                .onSuccess { call ->
+                    dismissedIncomingCallIds.add(call.id)
+                    _incomingCall.value = null
+                    _activeCall.value = call
+                }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر بدء المكالمة") }
         }
     }
 
+    fun acceptIncomingCall(call: CallRecord) {
+        dismissedIncomingCallIds.add(call.id)
+        _incomingCall.value = null
+        _activeCall.value = call.copy(status = "connected")
+        viewModelScope.launch {
+            repository.answerCall(call.id)
+                .onFailure {
+                    _activeCall.value = null
+                    _events.tryEmit(it.localizedMessage ?: "تعذر قبول المكالمة")
+                }
+        }
+    }
+
+    fun declineIncomingCall(call: CallRecord) {
+        dismissedIncomingCallIds.add(call.id)
+        _incomingCall.value = null
+        viewModelScope.launch {
+            repository.rejectCall(call.id)
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر رفض المكالمة") }
+        }
+    }
+
+    fun observeCallSignals(callId: String): Flow<List<CallSignal>> =
+        repository.observeCallSignals(callId).catch { emit(emptyList()) }
+
+    suspend fun sendCallSignal(callId: String, signal: CallSignal): Result<Unit> =
+        repository.sendCallSignal(callId, signal)
+
     fun endActiveCall(durationSeconds: Long) {
         val call = _activeCall.value ?: return
+        dismissedIncomingCallIds.add(call.id)
         _activeCall.value = null
         viewModelScope.launch {
             repository.endCall(call.id, durationSeconds)
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر حفظ سجل المكالمة") }
+            runCatching { repository.clearCallSignals(call.id) }
         }
     }
 

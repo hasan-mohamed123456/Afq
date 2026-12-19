@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,13 +28,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.KeyboardReturn
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Phone
@@ -83,6 +88,7 @@ import com.example.data.model.ConnectedDeviceSession
 import com.example.data.model.ThemeMode
 import com.example.data.model.UnifiedPrivacyConfig
 import com.example.data.model.UserProfile
+import com.example.data.model.TurnServerConfig
 import com.example.data.network.WebSocketStatus
 import com.example.data.network.WebSocketStatusInfo
 import com.example.ui.components.ComprehensivePrivacyDialog
@@ -107,6 +113,7 @@ fun SettingsAndProfileScreen(
     webSocketUrl: String = "",
     webSocketEnabled: Boolean = false,
     webSocketStatus: WebSocketStatusInfo = WebSocketStatusInfo(),
+    turnServerConfig: TurnServerConfig = TurnServerConfig(),
     isCloudBacked: Boolean = true,
     isBusy: Boolean,
     onChangeThemeMode: (ThemeMode) -> Unit,
@@ -121,6 +128,7 @@ fun SettingsAndProfileScreen(
     onSetAppLockPin: (String?) -> Unit = {},
     onOpenStickerStudio: () -> Unit = {},
     onSaveWebSocketConfig: (url: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onSaveTurnServerConfig: (TurnServerConfig) -> Unit = {},
     onUpdateProfile: (UserProfile, String, String, String, String?, () -> Unit) -> Unit,
     onCopyHandle: (String) -> Unit,
     onSignOutClick: () -> Unit,
@@ -132,7 +140,9 @@ fun SettingsAndProfileScreen(
     onLinkNewDevice: (String, String) -> Unit = { _, _ -> },
     onClearCache: () -> Unit = {},
     onExportDataCopied: () -> Unit = {},
-    onOpenMiniApps: () -> Unit = {}
+    onOpenMiniApps: () -> Unit = {},
+    onLinkGoogleCloudClick: (() -> Unit)? = null,
+    onLinkGoogleWebOAuthClick: (() -> Unit)? = null
 ) {
     val watsColors = LocalWatsChatColors.current
     val clipboard = LocalClipboardManager.current
@@ -144,6 +154,7 @@ fun SettingsAndProfileScreen(
     var showWallpaperDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showWebSocketDialog by remember { mutableStateOf(false) }
+    var showTurnServerDialog by remember { mutableStateOf(false) }
     var showComprehensivePrivacyDialog by remember { mutableStateOf(false) }
     var showDevicesStorageDialog by remember { mutableStateOf(false) }
 
@@ -273,6 +284,42 @@ fun SettingsAndProfileScreen(
                             onCopyHandle(userProfile.handle)
                         }
                     )
+                    HorizontalDivider(color = watsColors.divider)
+                }
+            }
+
+            if (!isCloudBacked && onLinkGoogleCloudClick != null) {
+                item {
+                    ListItem(
+                        headlineContent = { Text("ربط حساب Google للمراسلة الأونلاين") },
+                        supportingContent = { Text("تفعيل المزامنة السحابية مع Firestore للتواصل مع الآخرين على أي هاتف") },
+                        leadingContent = {
+                            Icon(
+                                Icons.Filled.CloudUpload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        modifier = Modifier
+                            .clickable(onClick = onLinkGoogleCloudClick)
+                            .testTag("upgrade_google_sync_button")
+                    )
+                    if (onLinkGoogleWebOAuthClick != null) {
+                        ListItem(
+                            headlineContent = { Text("ربط Google عبر المتصفح (بديل موثوق)") },
+                            supportingContent = { Text("استخدم هذا الخيار إذا لم تفتح نافذة Google السريعة على هاتفك") },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Filled.Language,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            },
+                            modifier = Modifier
+                                .clickable(onClick = onLinkGoogleWebOAuthClick)
+                                .testTag("upgrade_google_web_oauth_button")
+                        )
+                    }
                     HorizontalDivider(color = watsColors.divider)
                 }
             }
@@ -411,6 +458,29 @@ fun SettingsAndProfileScreen(
                     modifier = Modifier
                         .clickable { showWebSocketDialog = true }
                         .testTag("websocket_settings_item")
+                )
+
+                ListItem(
+                    headlineContent = { Text("خوادم المكالمات المجانية (STUN/TURN)") },
+                    supportingContent = {
+                        Text(
+                            if (turnServerConfig.isConfigured) {
+                                "خوادم Google + Cloudflare STUN المجانية + خادم TURN مخصّص"
+                            } else {
+                                "مفعّلة تلقائياً: Google + Cloudflare STUN المجانية (اضغط لإضافة TURN اختياري)"
+                            }
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            Icons.Filled.Call,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier
+                        .clickable { showTurnServerDialog = true }
+                        .testTag("turn_server_settings_item")
                 )
 
                 ListItem(
@@ -682,6 +752,17 @@ fun SettingsAndProfileScreen(
         )
     }
 
+    if (showTurnServerDialog) {
+        TurnServerConfigDialog(
+            initialConfig = turnServerConfig,
+            onDismiss = { showTurnServerDialog = false },
+            onSave = { config ->
+                onSaveTurnServerConfig(config)
+                showTurnServerDialog = false
+            }
+        )
+    }
+
     if (showWallpaperDialog) {
         val globalWallpaperPicker = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.PickVisualMedia()
@@ -939,6 +1020,11 @@ fun WebSocketConfigDialog(
                         modifier = Modifier.testTag("websocket_enabled_switch")
                     )
                 }
+                Text(
+                    text = "ملاحظة: خوادم الاختبار مثل wss://echo.websocket.org تعيد رسائلك لجهازك فقط ولا توصلها لأصدقائك. للمراسلة الحقيقية بين المستخدمين استخدم حساب Google (Firestore) أو خادم WebSocket مخصّص للمحادثات.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (validationError != null) {
                     Text(
                         text = validationError.orEmpty(),
@@ -961,6 +1047,95 @@ fun WebSocketConfigDialog(
                 modifier = Modifier.testTag("save_websocket_button")
             ) {
                 Text("حفظ واتصال")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إلغاء")
+            }
+        }
+    )
+}
+
+@Composable
+fun TurnServerConfigDialog(
+    initialConfig: TurnServerConfig,
+    onDismiss: () -> Unit,
+    onSave: (TurnServerConfig) -> Unit
+) {
+    var urlInput by remember(initialConfig) { mutableStateOf(initialConfig.url) }
+    var userInput by remember(initialConfig) { mutableStateOf(initialConfig.username) }
+    var passInput by remember(initialConfig) { mutableStateOf(initialConfig.password) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("خوادم المكالمات المجانية (STUN/TURN)") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "الخوادم المجانية المفعّلة تلقائياً (لا تحتاج أي إعداد):\n• stun.l.google.com:19302 (و1–3)\n• stun.cloudflare.com:3478\n• إشارات WebRTC عبر Firebase Firestore (مجانية)",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Text(
+                    text = "اختياري: إذا تعذّرت المكالمات على شبكات الجوال المغلقة، أضف خادم TURN مجاني (مثل Metered OpenRelay أو coturn).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = {
+                        urlInput = it
+                        validationError = null
+                    },
+                    label = { Text("رابط خادم TURN (اختياري)") },
+                    placeholder = { Text("turn:global.relay.metered.ca:80") },
+                    isError = validationError != null,
+                    supportingText = validationError?.let { msg -> { Text(msg) } },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("turn_url_input")
+                )
+                OutlinedTextField(
+                    value = userInput,
+                    onValueChange = { userInput = it },
+                    label = { Text("اسم المستخدم") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = passInput,
+                    onValueChange = { passInput = it },
+                    label = { Text("كلمة المرور") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = urlInput.trim()
+                    if (trimmed.isNotEmpty() && !trimmed.startsWith("turn:", true) && !trimmed.startsWith("turns:", true)) {
+                        validationError = "يجب أن يبدأ الرابط بـ turn: أو turns:"
+                        return@Button
+                    }
+                    onSave(TurnServerConfig(url = trimmed, username = userInput.trim(), password = passInput))
+                },
+                modifier = Modifier.testTag("save_turn_server_button")
+            ) {
+                Text("حفظ")
             }
         },
         dismissButton = {

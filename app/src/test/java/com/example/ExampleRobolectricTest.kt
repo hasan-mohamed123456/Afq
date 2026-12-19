@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.Contact
@@ -280,6 +281,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h891dp")
     fun `auth screen sign in validates credentials and switches to sign up cleanly`() {
         var attemptedId: String? = null
         var attemptedPassword: String? = null
@@ -312,7 +314,9 @@ class ExampleRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("saved_account_u_saved_1").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("signin_password_input").performScrollTo().performTextInput("wrongpw")
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("signin_submit_button").performScrollTo().performClick()
         composeRule.waitForIdle()
 
@@ -379,7 +383,8 @@ class ExampleRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("quick_one_tap_enter_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("google_sign_in_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("google_sign_in_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("google_web_oauth_button").assertIsDisplayed()
         composeRule.onNodeWithTag("social_auth_facebook").assertDoesNotExist()
         composeRule.onNodeWithTag("social_auth_instagram").assertDoesNotExist()
         composeRule.onNodeWithTag("social_auth_github").assertDoesNotExist()
@@ -1393,7 +1398,8 @@ class ExampleRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("quick_one_tap_enter_button").assertExists()
-        composeRule.onNodeWithTag("google_sign_in_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("google_sign_in_button").assertExists()
+        composeRule.onNodeWithTag("google_web_oauth_button").assertExists()
     }
 
     @Test
@@ -1628,11 +1634,267 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("msg_like_btn_m_react_1").performClick()
         assertEquals("❤️", reactedEmoji)
 
-        // Open chat info sheet and verify per-chat photo wallpaper button
+        // Open chat info sheet and verify per-chat photo wallpaper button and retention info
         composeRule.onNodeWithTag("chat_header_info_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat_info_wallpaper_photo_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_retention_info_banner").assertIsDisplayed()
+    }
+
+    @Test
+    fun messageRetention_prunesMessagesOlderThanLatestThousand() = kotlinx.coroutines.test.runTest {
+        assertEquals(1000, com.example.data.firebase.MAX_MESSAGES_PER_CHAT)
+
+        val rawList = (1..1005).toList()
+        val kept = com.example.data.firebase.retainLatestMessages(rawList)
+        assertEquals(1000, kept.size)
+        assertEquals(6, kept.first())
+        assertEquals(1005, kept.last())
+
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = com.example.data.preferences.ThemePreferences(ctx)
+        val uid = "local_retention_user"
+        val chatId = "retention_chat_1"
+        val sp = ctx.getSharedPreferences("watschat_local_$uid", android.content.Context.MODE_PRIVATE)
+        sp.edit().clear().commit()
+
+        val baseTime = 1_700_000_000_000L
+        val seededArr = org.json.JSONArray()
+        for (i in 1..1005) {
+            seededArr.put(
+                org.json.JSONObject().apply {
+                    put("id", "msg_%04d".format(i))
+                    put("senderId", uid)
+                    put("senderName", "حسن")
+                    put("memberUids", org.json.JSONArray(listOf(uid)))
+                    put("messageType", "text")
+                    put("text", "رسالة رقم $i")
+                    put("createdAt", baseTime + i * 1000L)
+                }
+            )
+        }
+        val chatsArr = org.json.JSONArray().put(
+            org.json.JSONObject().apply {
+                put("id", chatId)
+                put("chatType", "direct")
+                put("title", "اختبار")
+                put("memberUids", org.json.JSONArray(listOf(uid, "peer_1")))
+                put("memberNames", org.json.JSONObject().put(uid, "حسن").put("peer_1", "علي"))
+                put("createdBy", uid)
+                put("lastMessageText", "رسالة رقم 1005")
+                put("lastMessageSenderId", uid)
+                put("lastMessageType", "text")
+                put("lastMessageAt", baseTime + 1005 * 1000L)
+            }
+        )
+        sp.edit()
+            .putString("chats", chatsArr.toString())
+            .putString("messages", org.json.JSONObject().put(chatId, seededArr).toString())
+            .commit()
+
+        val dataSource = com.example.data.local.LocalChatDataSource(
+            context = ctx,
+            themePreferences = prefs,
+            initialProfile = UserProfile(uid = uid, displayName = "حسن", handle = "hasan_ret")
+        )
+        val initialMessages = dataSource.observeMessages(uid, chatId).first()
+        assertEquals(1000, initialMessages.size)
+        assertEquals("msg_0006", initialMessages.first().id)
+        assertEquals("msg_1005", initialMessages.last().id)
+
+        val chat = dataSource.observeChat(uid, chatId).first()!!
+        val sendRes = dataSource.sendMessage(
+            chat = chat,
+            senderName = "حسن",
+            text = "رسالة جديدة 1006",
+            customMessageId = "msg_1006"
+        )
+        assertTrue(sendRes.isSuccess)
+        val afterSend = dataSource.observeMessages(uid, chatId).first()
+        assertEquals(1000, afterSend.size)
+        assertEquals("msg_0007", afterSend.first().id)
+        assertEquals("msg_1006", afterSend.last().id)
+
+        // Confirm persistence keeps all 1,000 messages instead of old 200 cap
+        val reloaded = com.example.data.local.LocalChatDataSource(
+            context = ctx,
+            themePreferences = prefs,
+            initialProfile = UserProfile(uid = uid, displayName = "حسن", handle = "hasan_ret")
+        )
+        val persistedMessages = reloaded.observeMessages(uid, chatId).first()
+        assertEquals(1000, persistedMessages.size)
+        assertEquals("msg_0007", persistedMessages.first().id)
+        assertEquals("msg_1006", persistedMessages.last().id)
+    }
+
+    @Test
+    fun chatDetail_localMode_showsHonestOfflineBanner() {
+        val chat = com.example.data.model.ChatThread(
+            id = "dm_local_test",
+            chatType = "direct",
+            title = "أحمد",
+            memberUids = listOf("u_me", "ws_peer_ahmed"),
+            memberNames = mapOf("u_me" to "حسن", "ws_peer_ahmed" to "أحمد")
+        )
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.screens.ChatDetailContent(
+                    currentUserId = "u_me",
+                    userProfile = UserProfile(uid = "u_me", displayName = "حسن", handle = "hasan_1"),
+                    chatState = UiState.Success(chat),
+                    messagesState = UiState.Success(emptyList()),
+                    replyingTo = null,
+                    isSendingImage = false,
+                    readReceiptsEnabled = true,
+                    enterToSend = false,
+                    isCloudBacked = false,
+                    onBack = {},
+                    onStartCall = { _, _, _ -> },
+                    onMarkRead = { _, _ -> },
+                    onSendText = { _, _ -> },
+                    onPickImage = {},
+                    onSetReplyTarget = {},
+                    onToggleReaction = { _, _ -> },
+                    onToggleStar = {},
+                    onDeleteForEveryone = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("local_mode_chat_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("وضع محلي • غير متصل بالخادم").assertIsDisplayed()
+    }
+
+    @Test
+    fun callSignaling_answerAndReject_updateStatusInDataSource() = kotlinx.coroutines.runBlocking {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = com.example.data.preferences.ThemePreferences(ctx)
+        val profile = UserProfile(uid = "caller_sig", displayName = "سارة", handle = "sara_sig")
+        val dataSource = com.example.data.local.LocalChatDataSource(
+            context = ctx,
+            themePreferences = prefs,
+            initialProfile = profile
+        )
+
+        val call1 = dataSource.startCall(profile, "peer_a", "أحمد", "voice").getOrThrow()
+        assertTrue(dataSource.answerCall(call1.id).isSuccess)
+        assertEquals("connected", dataSource.observeCalls(profile.uid).first().first { it.id == call1.id }.status)
+
+        val call2 = dataSource.startCall(profile, "peer_b", "نور", "video").getOrThrow()
+        assertTrue(dataSource.rejectCall(call2.id).isSuccess)
+        assertEquals("missed", dataSource.observeCalls(profile.uid).first().first { it.id == call2.id }.status)
+    }
+
+    @Test
+    fun incomingCallDialog_acceptAndDecline_invokeCallbacks() {
+        var accepted = false
+        var declined = false
+        val call = com.example.data.model.CallRecord(
+            id = "call_in_1",
+            callerId = "peer_caller",
+            callerName = "علي",
+            receiverId = "u_me",
+            receiverName = "حسن",
+            memberUids = listOf("peer_caller", "u_me"),
+            callType = "video",
+            status = "ringing"
+        )
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.screens.IncomingCallDialog(
+                    call = call,
+                    onAccept = { accepted = true },
+                    onDecline = { declined = true }
+                )
+            }
+        }
+        composeRule.onNodeWithText("علي").assertIsDisplayed()
+        composeRule.onNodeWithTag("incoming_call_accept_button").performClick()
+        assertTrue(accepted)
+        composeRule.onNodeWithTag("incoming_call_decline_button").performClick()
+        assertTrue(declined)
+    }
+
+    @Test
+    fun activeCallDialog_cloudMode_reflectsRingingAndConnectedStatus() {
+        val callState = androidx.compose.runtime.mutableStateOf(
+            com.example.data.model.CallRecord(
+                id = "call_cloud_1",
+                callerId = "u_me",
+                callerName = "حسن",
+                receiverId = "peer_1",
+                receiverName = "زينب",
+                memberUids = listOf("u_me", "peer_1"),
+                callType = "voice",
+                status = "ringing"
+            )
+        )
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.screens.ActiveCallDialog(
+                    call = callState.value,
+                    currentUserId = "u_me",
+                    isCloudBacked = true,
+                    onEndCall = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("جارٍ الرنين لدى الطرف الآخر...").assertIsDisplayed()
+
+        composeRule.runOnUiThread {
+            callState.value = callState.value.copy(status = "connected")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("إشارة متصلة سحابياً • 00:00").assertIsDisplayed()
+    }
+
+    @Test
+    fun webRtcFreeServers_andCallSignals_roundTripCleanly() = kotlinx.coroutines.runBlocking {
+        val stunServers = com.example.data.network.WebRtcCallManager.FREE_STUN_SERVERS
+        assertTrue(stunServers.any { it.contains("stun.l.google.com:19302") })
+        assertTrue(stunServers.any { it.contains("stun.cloudflare.com:3478") })
+
+        org.junit.Assert.assertFalse(com.example.data.model.TurnServerConfig().isConfigured)
+        org.junit.Assert.assertFalse(com.example.data.model.TurnServerConfig(url = "https://bad.example").isConfigured)
+        assertTrue(com.example.data.model.TurnServerConfig(url = "turn:relay.example.com:3478").isConfigured)
+        assertTrue(com.example.data.model.TurnServerConfig(url = "turns:relay.example.com:5349").isConfigured)
+
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = com.example.data.preferences.ThemePreferences(ctx)
+        val profile = UserProfile(uid = "sig_u1", displayName = "علي", handle = "ali_sig")
+        val ds = com.example.data.local.LocalChatDataSource(ctx, prefs, profile)
+
+        val signal = com.example.data.model.CallSignal(
+            id = "offer_1",
+            type = "offer",
+            sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1"
+        )
+        assertTrue(ds.sendCallSignal("call_xyz", signal).isSuccess)
+        val received = ds.observeCallSignals("call_xyz").first()
+        assertEquals(1, received.size)
+        assertEquals("offer", received.first().type)
+        assertTrue(ds.clearCallSignals("call_xyz").isSuccess)
+        assertTrue(ds.observeCallSignals("call_xyz").first().isEmpty())
+    }
+
+    @Test
+    fun turnServerConfigDialog_validatesAndSavesTurnUrl() {
+        var saved: com.example.data.model.TurnServerConfig? = null
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.screens.TurnServerConfigDialog(
+                    initialConfig = com.example.data.model.TurnServerConfig(),
+                    onDismiss = {},
+                    onSave = { saved = it }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("turn_url_input").performTextInput("http://invalid")
+        composeRule.onNodeWithTag("save_turn_server_button").performClick()
+        composeRule.onNodeWithText("يجب أن يبدأ الرابط بـ turn: أو turns:").assertIsDisplayed()
+        assertEquals(null, saved)
+
+        composeRule.onNodeWithTag("turn_url_input").performTextReplacement("turn:global.relay.metered.ca:80")
+        composeRule.onNodeWithTag("save_turn_server_button").performClick()
+        assertEquals("turn:global.relay.metered.ca:80", saved?.url)
     }
 }
-
-

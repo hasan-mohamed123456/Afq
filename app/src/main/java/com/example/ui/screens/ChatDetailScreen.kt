@@ -208,6 +208,7 @@ fun ChatDetailScreen(
     customStickers: List<CustomSticker> = emptyList(),
     webSocketUrl: String = "",
     webSocketEnabled: Boolean = false,
+    isCloudBacked: Boolean = true,
     smartDndMode: SmartDndMode = SmartDndMode.OFF,
     vaultPasscode: String? = null,
     initialDraft: String = "",
@@ -301,6 +302,7 @@ fun ChatDetailScreen(
         webSocketStatus = webSocketStatus,
         webSocketUrl = webSocketUrl,
         webSocketEnabled = webSocketEnabled,
+        isCloudBacked = isCloudBacked,
         snackbarHostState = snackbarHostState,
         initialDraft = initialDraft,
         viewedOnceIds = viewedOnceIds,
@@ -430,6 +432,7 @@ fun ChatDetailContent(
     webSocketStatus: WebSocketStatusInfo = WebSocketStatusInfo(),
     webSocketUrl: String = "",
     webSocketEnabled: Boolean = false,
+    isCloudBacked: Boolean = true,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     initialDraft: String = "",
     viewedOnceIds: Set<String> = emptySet(),
@@ -652,7 +655,8 @@ fun ChatDetailContent(
         currentChat?.chatType == "self" -> "الرسائل والملاحظات المحفوظة"
         currentChat?.chatType == "group" -> "${currentChat.memberUids.size} أعضاء"
         currentChat != null && currentChat.disappearingSeconds > 0L -> "⏱ الاختفاء التلقائي: ${formatTimerLabel(currentChat.disappearingSeconds)}"
-        else -> "متصل عبر أفق"
+        isCloudBacked -> "متصل عبر أفق"
+        else -> "وضع محلي • غير متصل بالخادم"
     }
 
     Scaffold(
@@ -979,6 +983,46 @@ fun ChatDetailContent(
                                     MaterialTheme.colorScheme.tertiary
                                 },
                                 fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                // Honest local-mode notice when neither Firestore Cloud nor WebSocket is connected
+                AnimatedVisibility(
+                    visible = !isCloudBacked &&
+                        webSocketStatus.status != WebSocketStatus.CONNECTED &&
+                        currentChat != null &&
+                        currentChat.chatType != "self"
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("local_mode_chat_banner")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showWebSocketDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Hub,
+                                contentDescription = "الوضع المحلي",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "الوضع المحلي: تُحفظ رسائلك على جهازك فقط. اضغط لربط خادم WebSocket للرسائل المباشرة.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }

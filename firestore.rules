@@ -382,6 +382,33 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().memberUids;
+
+      match /signals/{signalId} {
+        function isCallMember() {
+          return isSignedIn() &&
+                 isValidId(callId) &&
+                 exists(/databases/$(database)/documents/calls/$(callId)) &&
+                 request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.memberUids;
+        }
+
+        function isValidCallSignal(data) {
+          return data.senderId is string &&
+                 data.senderId == request.auth.uid &&
+                 data.type in ['offer', 'answer', 'candidate'] &&
+                 data.sdp is string && data.sdp.size() >= 1 && data.sdp.size() <= 60000 &&
+                 (!('sdpMid' in data) || (data.sdpMid is string && data.sdpMid.size() <= 128)) &&
+                 (!('sdpMLineIndex' in data) || (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32)) &&
+                 data.createdAt is timestamp && data.createdAt <= request.time;
+        }
+
+        allow read: if isCallMember();
+        allow create: if isCallMember() &&
+                         isValidId(signalId) &&
+                         incoming().keys().hasAll(['senderId', 'type', 'sdp', 'createdAt']) &&
+                         incoming().keys().hasOnly(['senderId', 'type', 'sdp', 'sdpMid', 'sdpMLineIndex', 'createdAt']) &&
+                         isValidCallSignal(incoming());
+        allow delete: if isCallMember() && isValidId(signalId);
+      }
     }
 
     // --- UNIFIED SOCIAL PLATFORM COLLECTIONS ---

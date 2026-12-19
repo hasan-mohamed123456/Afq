@@ -121,6 +121,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.auth.onGoogleSignInClicked
+import com.example.auth.onGoogleWebOAuthClicked
 import com.example.auth.safeCurrentUser
 import com.example.auth.safeFirebaseAuth
 import com.example.auth.signOut
@@ -145,6 +147,7 @@ import com.example.ui.components.MiniAppsAndBotsSheet
 import com.example.ui.components.SmartDndDialog
 import com.example.ui.components.StickerMakerSheet
 import com.example.ui.screens.ActiveCallDialog
+import com.example.ui.screens.IncomingCallDialog
 import com.example.ui.screens.CallsScreen
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsListScreen
@@ -343,6 +346,7 @@ private fun AuthenticatedWatsChatShell(
     val socialGroupsState by mainViewModel.socialGroups.collectAsStateWithLifecycle()
     val socialFollowsState by mainViewModel.socialFollows.collectAsStateWithLifecycle()
     val activeCall by mainViewModel.activeCall.collectAsStateWithLifecycle()
+    val incomingCall by mainViewModel.incomingCall.collectAsStateWithLifecycle()
     val isActionBusy by mainViewModel.isActionBusy.collectAsStateWithLifecycle()
     val themeMode by mainViewModel.themeMode.collectAsStateWithLifecycle()
     val chatWallpaper by mainViewModel.chatWallpaper.collectAsStateWithLifecycle()
@@ -355,6 +359,7 @@ private fun AuthenticatedWatsChatShell(
     val customStickers by mainViewModel.customStickers.collectAsStateWithLifecycle()
     val webSocketUrl by mainViewModel.webSocketUrl.collectAsStateWithLifecycle()
     val webSocketEnabled by mainViewModel.webSocketEnabled.collectAsStateWithLifecycle()
+    val turnServerConfig by mainViewModel.turnServerConfig.collectAsStateWithLifecycle()
     val smartDndMode by mainViewModel.smartDndMode.collectAsStateWithLifecycle()
     val smartDndAutoReply by mainViewModel.smartDndAutoReply.collectAsStateWithLifecycle()
     val vaultPasscode by mainViewModel.vaultPasscode.collectAsStateWithLifecycle()
@@ -1364,6 +1369,8 @@ private fun AuthenticatedWatsChatShell(
                             },
                             onOpenStickerStudio = { showSettingsStickerMaker = true },
                             onSaveWebSocketConfig = mainViewModel::setWebSocketConfig,
+                            turnServerConfig = turnServerConfig,
+                            onSaveTurnServerConfig = mainViewModel::setTurnServerConfig,
                             onUpdateProfile = mainViewModel::updateProfile,
                             onCopyHandle = { handle ->
                                 scope.launch {
@@ -1391,7 +1398,45 @@ private fun AuthenticatedWatsChatShell(
                             onLinkNewDevice = mainViewModel::linkDeviceSession,
                             onClearCache = { mainViewModel.notifyMessage("تم تنظيف الذاكرة المؤقتة بنجاح") },
                             onExportDataCopied = { mainViewModel.notifyMessage("تم نسخ ملخص بيانات حسابك إلى الحافظة") },
-                            onOpenMiniApps = { showMiniAppsGlobal = true }
+                            onOpenMiniApps = { showMiniAppsGlobal = true },
+                            onLinkGoogleCloudClick = {
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("تم ربط حسابك السحابي بنجاح! التطبيق متصل الآن أونلاين.")
+                                        }
+                                    },
+                                    onAuthError = { msg ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(msg)
+                                        }
+                                    },
+                                    scope = scope,
+                                    onAuthCancelled = { note ->
+                                        if (!note.isNullOrBlank()) {
+                                            scope.launch { snackbarHostState.showSnackbar(note) }
+                                        }
+                                    }
+                                )
+                            },
+                            onLinkGoogleWebOAuthClick = {
+                                onGoogleWebOAuthClicked(
+                                    context = context,
+                                    onAuthSuccess = {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("تم ربط حسابك السحابي بنجاح! التطبيق متصل الآن أونلاين.")
+                                        }
+                                    },
+                                    onAuthError = { msg ->
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(msg)
+                                        }
+                                    },
+                                    scope = scope
+                                )
+                            }
                         )
                     }
 
@@ -1426,6 +1471,7 @@ private fun AuthenticatedWatsChatShell(
                             customStickers = customStickers,
                             webSocketUrl = webSocketUrl,
                             webSocketEnabled = webSocketEnabled,
+                            isCloudBacked = mainViewModel.isCloudBacked,
                             smartDndMode = smartDndMode,
                             vaultPasscode = vaultPasscode,
                             initialDraft = chatDrafts[chatId].orEmpty(),
@@ -1517,11 +1563,25 @@ private fun AuthenticatedWatsChatShell(
         ActiveCallDialog(
             call = call,
             currentUserId = currentUserId,
+            isCloudBacked = mainViewModel.isCloudBacked,
             protectCallIp = unifiedPrivacyConfig.protectCallIp,
+            turnServerConfig = turnServerConfig,
+            observeCallSignals = mainViewModel::observeCallSignals,
+            sendCallSignal = mainViewModel::sendCallSignal,
             onEndCall = { duration ->
                 mainViewModel.endActiveCall(duration)
             }
         )
+    }
+
+    if (activeCall == null) {
+        incomingCall?.let { incoming ->
+            IncomingCallDialog(
+                call = incoming,
+                onAccept = { mainViewModel.acceptIncomingCall(incoming) },
+                onDecline = { mainViewModel.declineIncomingCall(incoming) }
+            )
+        }
     }
 
     if (showSmartDndDialog) {

@@ -248,6 +248,27 @@ data class CallRecord(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class CallSignal(
+    @DocumentId val id: String = "",
+    val senderId: String = "",
+    val type: String = "", // "offer" | "answer" | "candidate"
+    val sdp: String = "",
+    val sdpMid: String? = null,
+    val sdpMLineIndex: Int? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+data class TurnServerConfig(
+    val url: String = "",
+    val username: String = "",
+    val password: String = ""
+) {
+    val isConfigured: Boolean
+        get() = url.trim().startsWith("turn:") || url.trim().startsWith("turns:")
+}
+
 data class CustomSticker(
     val id: String,
     val base64: String,

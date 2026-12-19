@@ -1,6 +1,7 @@
 package com.example.data.firebase
 
 import com.example.data.model.CallRecord
+import com.example.data.model.CallSignal
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
 import com.example.data.model.Contact
@@ -42,6 +43,13 @@ data class MessageContentDraft(
     val initialVaultHidden: Boolean = false,
     val isUrgentKey: Boolean = false
 )
+
+const val MAX_MESSAGES_PER_CHAT = 1000
+
+fun <T> retainLatestMessages(messages: List<T>, limit: Int = MAX_MESSAGES_PER_CHAT): List<T> {
+    if (limit <= 0) return emptyList()
+    return if (messages.size > limit) messages.takeLast(limit) else messages
+}
 
 interface ChatDataSource {
     val isCloudBacked: Boolean
@@ -160,8 +168,13 @@ interface ChatDataSource {
         callType: String
     ): Result<CallRecord>
 
+    suspend fun answerCall(callId: String): Result<Unit>
+    suspend fun rejectCall(callId: String): Result<Unit>
     suspend fun endCall(callId: String, durationSeconds: Long): Result<Unit>
     suspend fun deleteCall(callId: String): Result<Unit>
+    fun observeCallSignals(callId: String): Flow<List<CallSignal>>
+    suspend fun sendCallSignal(callId: String, signal: CallSignal): Result<Unit>
+    suspend fun clearCallSignals(callId: String): Result<Unit>
 
     // --- UNIFIED SOCIAL PLATFORM (Sections 2-6) ---
 

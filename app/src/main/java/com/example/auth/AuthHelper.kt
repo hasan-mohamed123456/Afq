@@ -202,12 +202,59 @@ private fun mapGoogleAuthError(context: Context, e: Exception): String {
             "تم إلغاء نافذة تسجيل الدخول عبر Google. يمكنك المحاولة مجدداً أو استخدام الدخول الفوري."
         authCode == "ERROR_WEB_CONTEXT_ALREADY_PRESENTED" ->
             "نافذة تسجيل الدخول مفتوحة بالفعل، يرجى إتمامها أولاً."
+        rawMsg.contains("ActivityNotFoundException", ignoreCase = true) ||
+            rawMsg.contains("browser", ignoreCase = true) ->
+            "لم يتم العثور على متصفح لإتمام تسجيل الدخول عبر Google. ثبّت Chrome وأعد المحاولة."
         rawMsg.contains("28444") || rawMsg.contains("28436") || rawMsg.contains("[10]") || rawMsg.contains("developer", ignoreCase = true) -> {
             val shaNote = if (!sha1.isNullOrBlank()) "\nSHA-1: $sha1" else ""
-            "بصمة التوقيع SHA-1 لهذه النسخة غير مضافة في إعدادات Firebase ($rawMsg).$shaNote"
+            "فشلت نافذة Google السريعة بسبب بصمة التوقيع SHA-1. جرّب زر «الدخول عبر المتصفح» بالأسفل.$shaNote"
         }
         else -> e.localizedMessage?.takeIf { it.isNotBlank() }
-            ?: "تعذر إتمام تسجيل الدخول عبر Google حالياً. يمكنك استخدام الدخول الفوري بضغطة واحدة."
+            ?: "تعذر إتمام تسجيل الدخول عبر Google حالياً. جرّب زر «الدخول عبر المتصفح» بالأسفل."
+    }
+}
+
+fun onGoogleWebOAuthClicked(
+    context: Context,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope,
+    onAuthCancelled: () -> Unit = {},
+    pendingAutoSignInJob: Job? = null
+) {
+    val auth = safeFirebaseAuth(context) ?: run {
+        onAuthError("خدمة المصادقة السحابية غير متاحة في هذه النسخة، يمكنك استخدام الدخول الفوري.")
+        return
+    }
+    val activity = context.findActivity() ?: run {
+        onAuthError("تعذر فتح المتصفح لتسجيل الدخول من هذا السياق")
+        return
+    }
+    scope.launch {
+        try {
+            pendingAutoSignInJob?.cancelAndJoin()
+            signInWithGoogleWebOAuth(activity, auth)
+            if (auth.currentUser != null) {
+                onAuthSuccess()
+            } else {
+                onAuthError("لم يكتمل تسجيل الدخول عبر Google، أعد المحاولة.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val authCode = (e as? FirebaseAuthException)?.errorCode.orEmpty()
+            val rawMsg = e.message.orEmpty()
+            if (authCode == "ERROR_WEB_CONTEXT_CANCELED" ||
+                authCode == "ERROR_USER_CANCELLED" ||
+                rawMsg.contains("canceled", ignoreCase = true) ||
+                rawMsg.contains("cancelled", ignoreCase = true)
+            ) {
+                onAuthCancelled()
+            } else {
+                Log.e("Auth", "Direct Google Web OAuth failed", e)
+                onAuthError(mapGoogleAuthError(context, e))
+            }
+        }
     }
 }
 
@@ -281,7 +328,11 @@ fun onGoogleSignInClicked(
                 try {
                     Log.i("Auth", "Retrying Google Sign-In via Firebase Web OAuth fallback")
                     signInWithGoogleWebOAuth(activity, auth)
-                    onAuthSuccess()
+                    if (auth.currentUser != null) {
+                        onAuthSuccess()
+                    } else {
+                        onAuthError("لم يكتمل تسجيل الدخول عبر Google، جرّب زر المتصفح.")
+                    }
                 } catch (webEx: CancellationException) {
                     throw webEx
                 } catch (webEx: Exception) {
@@ -289,7 +340,7 @@ fun onGoogleSignInClicked(
                     onAuthError(mapGoogleAuthError(context, webEx))
                 }
             } else {
-                onAuthCancelled(null)
+                onAuthCancelled("تم إغلاق نافذة Google. إذا لم تفتح القائمة أو لم يعمل الدخول، اضغط «الدخول عبر المتصفح».")
             }
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google credentials in CredentialManager; trying Firebase Web OAuth fallback", e)

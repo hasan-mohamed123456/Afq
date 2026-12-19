@@ -3,6 +3,7 @@ package com.example.data.firebase
 import android.content.Context
 import com.example.R
 import com.example.data.model.CallRecord
+import com.example.data.model.CallSignal
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
 import com.example.data.model.Contact
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.ConcurrentHashMap
 
 class WatsChatRepository(
     private val db: FirebaseFirestore,
@@ -39,6 +41,7 @@ class WatsChatRepository(
     private val themePreferences: ThemePreferences? = null
 ) : ChatDataSource {
     override val isCloudBacked: Boolean = true
+    private val observedMessageCounts = ConcurrentHashMap<String, Int>()
 
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(
@@ -172,8 +175,9 @@ class WatsChatRepository(
                     .whereArrayContains("memberUids", uid)
                     .snapshots(MetadataChanges.INCLUDE)
                     .map { snapshot ->
+                        observedMessageCounts[chatId] = snapshot.size()
                         val nowMs = System.currentTimeMillis()
-                        snapshot.documents.mapNotNull { doc ->
+                        val ordered = snapshot.documents.mapNotNull { doc ->
                             doc.toObject(
                                 ChatMessage::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -185,6 +189,7 @@ class WatsChatRepository(
                                     it.createdAt ?: Timestamp(Long.MAX_VALUE / 1000L, 0)
                                 }.thenBy { it.id }
                             )
+                        retainLatestMessages(ordered, MAX_MESSAGES_PER_CHAT)
                     }
             )
         )
@@ -292,14 +297,20 @@ class WatsChatRepository(
                         handleRef.update(handleUpdates).await()
                     }
                 }
-                Result.success(
-                    profile.copy(
-                        displayName = resolvedName,
-                        phoneNumber = resolvedPhone,
-                        photoBase64 = resolvedPhoto,
-                        online = true
-                    )
+                val resolvedProfile = profile.copy(
+                    displayName = resolvedName,
+                    phoneNumber = resolvedPhone,
+                    photoBase64 = resolvedPhoto,
+                    online = true
                 )
+                try {
+                    getOrCreateSelfChat(resolvedProfile)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Best-effort starter chat; never block sign-in
+                }
+                Result.success(resolvedProfile)
             } else {
                 val rawName = pendingName?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
                     ?: currentUser.displayName?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
@@ -358,20 +369,26 @@ class WatsChatRepository(
                 batch.set(db.collection("handles").document(candidateHandle), handlePayload)
                 batch.commit().await()
 
-                Result.success(
-                    UserProfile(
-                        id = currentUser.uid,
-                        uid = currentUser.uid,
-                        displayName = rawName,
-                        email = email,
-                        phoneNumber = phone,
-                        handle = candidateHandle,
-                        about = defaultAbout,
-                        photoUrl = photoUrl,
-                        photoBase64 = photoBase64,
-                        online = true
-                    )
+                val newProfile = UserProfile(
+                    id = currentUser.uid,
+                    uid = currentUser.uid,
+                    displayName = rawName,
+                    email = email,
+                    phoneNumber = phone,
+                    handle = candidateHandle,
+                    about = defaultAbout,
+                    photoUrl = photoUrl,
+                    photoBase64 = photoBase64,
+                    online = true
                 )
+                try {
+                    getOrCreateSelfChat(newProfile)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Best-effort starter chat; never block sign-in
+                }
+                Result.success(newProfile)
             }
         } catch (e: CancellationException) {
             throw e
@@ -1266,12 +1283,42 @@ class WatsChatRepository(
                 )
             }
             batch.commit().await()
+            val prevCount = observedMessageCounts[chat.id] ?: 0
+            observedMessageCounts[chat.id] = prevCount + 1
+            if (prevCount + 1 > MAX_MESSAGES_PER_CHAT) {
+                pruneOlderMessagesIfNeeded(chat.id, uid)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun pruneOlderMessagesIfNeeded(chatId: String, uid: String) {
+        try {
+            val messagesCol = db.collection("chats").document(chatId).collection("messages")
+            val snap = messagesCol.whereArrayContains("memberUids", uid).get().await()
+            observedMessageCounts[chatId] = snap.size()
+            if (snap.size() <= MAX_MESSAGES_PER_CHAT) return
+            val sorted = snap.documents.sortedWith(
+                compareBy<DocumentSnapshot> { it.getTimestamp("createdAt") ?: Timestamp(0, 0) }
+                    .thenBy { it.id }
+            )
+            val overflow = sorted.size - MAX_MESSAGES_PER_CHAT
+            val deletable = sorted.take(overflow).filter { it.getString("senderId") == uid }
+            deletable.chunked(400).forEach { chunk ->
+                val delBatch = db.batch()
+                chunk.forEach { delBatch.delete(it.reference) }
+                delBatch.commit().await()
+            }
+            observedMessageCounts[chatId] = (snap.size() - deletable.size).coerceAtLeast(0)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort rolling cleanup; avoid failing message delivery on transient prune errors.
         }
     }
 
@@ -1610,6 +1657,7 @@ class WatsChatRepository(
             val uid = requireUserId()
             val cleanType = if (callType == "video") "video" else "voice"
             val memberUids = listOf(uid, receiverUid).distinct().take(2)
+            val initialStatus = if (uid == receiverUid) "connected" else "ringing"
             val docRef = db.collection("calls").document()
             val payload = mapOf(
                 "callerId" to uid,
@@ -1618,7 +1666,7 @@ class WatsChatRepository(
                 "receiverName" to receiverName.trim().take(80).ifEmpty { "مستخدم" },
                 "memberUids" to memberUids,
                 "callType" to cleanType,
-                "status" to "connected",
+                "status" to initialStatus,
                 "durationSeconds" to 0L,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -1633,7 +1681,7 @@ class WatsChatRepository(
                     receiverName = receiverName,
                     memberUids = memberUids,
                     callType = cleanType,
-                    status = "connected",
+                    status = initialStatus,
                     durationSeconds = 0L
                 )
             )
@@ -1641,6 +1689,44 @@ class WatsChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun answerCall(callId: String): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            db.collection("calls").document(callId).update(
+                mapOf(
+                    "status" to "connected",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun rejectCall(callId: String): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            db.collection("calls").document(callId).update(
+                mapOf(
+                    "status" to "missed",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -1671,6 +1757,83 @@ class WatsChatRepository(
         return try {
             requireUserId()
             db.collection("calls").document(callId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    override fun observeCallSignals(callId: String): Flow<List<CallSignal>> = flow {
+        val uid = requireUserId()
+        require(callId.isNotBlank()) { "Call ID required" }
+        val path = "calls/$callId/signals"
+        emitAll(
+            wrapFlow(
+                path = path,
+                uid = uid,
+                upstream = db.collection("calls").document(callId)
+                    .collection("signals")
+                    .snapshots()
+                    .map { snapshot ->
+                        snapshot.toObjects(
+                            CallSignal::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ).sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                    }
+            )
+        )
+    }
+
+    override suspend fun sendCallSignal(callId: String, signal: CallSignal): Result<Unit> {
+        val path = "calls/$callId/signals"
+        return try {
+            val uid = requireUserId()
+            val cleanType = signal.type.trim().lowercase()
+            require(cleanType in setOf("offer", "answer", "candidate")) { "Invalid signal type" }
+            val cleanSdp = signal.sdp.take(60_000)
+            require(cleanSdp.isNotBlank()) { "Empty signal payload" }
+            val docRef = db.collection("calls").document(callId)
+                .collection("signals")
+                .document(signal.id.takeIf { it.isNotBlank() } ?: db.collection("calls").document().id)
+            val payload = mutableMapOf<String, Any>(
+                "senderId" to uid,
+                "type" to cleanType,
+                "sdp" to cleanSdp,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            signal.sdpMid?.takeIf { it.isNotBlank() }?.let {
+                payload["sdpMid"] = it.take(128)
+            }
+            signal.sdpMLineIndex?.takeIf { it in 0..32 }?.let {
+                payload["sdpMLineIndex"] = it
+            }
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun clearCallSignals(callId: String): Result<Unit> {
+        val path = "calls/$callId/signals"
+        return try {
+            requireUserId()
+            val docs = db.collection("calls").document(callId)
+                .collection("signals")
+                .get()
+                .await()
+                .documents
+            docs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

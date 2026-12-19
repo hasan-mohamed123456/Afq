@@ -180,16 +180,21 @@ fun ChatsListScreen(
                                 .size(7.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = liveDotAlpha)
+                                    if (isCloudBacked) {
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = liveDotAlpha)
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f)
+                                    }
                                 )
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isCloudBacked) "متصل الآن • مزامنة سحابية" else "متصل الآن • وضع فوري سريع",
+                            text = if (isCloudBacked) "متصل الآن • مزامنة سحابية" else "وضع محلي • غير متصل سحابياً",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("chats_connection_status_label")
                         )
                     }
                 }

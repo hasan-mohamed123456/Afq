@@ -25,6 +25,7 @@ import com.example.data.model.SmartDndMode
 import com.example.data.model.SocialEventItem
 import com.example.data.model.ThemeMode
 import com.example.data.model.TimeCapsuleEntry
+import com.example.data.model.TurnServerConfig
 import com.example.data.model.UnifiedPrivacyConfig
 import com.example.data.model.UserProfile
 import kotlinx.coroutines.flow.Flow
@@ -78,6 +79,9 @@ class ThemePreferences(context: Context) {
         val CONNECTED_DEVICES_JSON = stringPreferencesKey("connected_devices_json")
         val SOCIAL_EVENTS_JSON = stringPreferencesKey("social_events_json")
         val MARKETPLACE_ITEMS_JSON = stringPreferencesKey("marketplace_items_json")
+        val TURN_SERVER_URL = stringPreferencesKey("turn_server_url")
+        val TURN_SERVER_USER = stringPreferencesKey("turn_server_user")
+        val TURN_SERVER_PASS = stringPreferencesKey("turn_server_pass")
     }
 
     val themeMode: Flow<ThemeMode> = appContext.watsChatDataStore.data.map { prefs ->
@@ -193,6 +197,14 @@ class ThemePreferences(context: Context) {
         UnifiedPreferencesCodec.decodeMarketplace(prefs[Keys.MARKETPLACE_ITEMS_JSON].orEmpty())
     }
 
+    val turnServerConfig: Flow<TurnServerConfig> = appContext.watsChatDataStore.data.map { prefs ->
+        TurnServerConfig(
+            url = prefs[Keys.TURN_SERVER_URL].orEmpty(),
+            username = prefs[Keys.TURN_SERVER_USER].orEmpty(),
+            password = prefs[Keys.TURN_SERVER_PASS].orEmpty()
+        )
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         appContext.watsChatDataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
@@ -299,6 +311,21 @@ class ThemePreferences(context: Context) {
         appContext.watsChatDataStore.edit {
             it[Keys.WEBSOCKET_URL] = url.trim()
             it[Keys.WEBSOCKET_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setTurnServerConfig(config: TurnServerConfig) {
+        appContext.watsChatDataStore.edit {
+            val cleanUrl = config.url.trim()
+            if (cleanUrl.isNotBlank()) {
+                it[Keys.TURN_SERVER_URL] = cleanUrl
+                it[Keys.TURN_SERVER_USER] = config.username.trim()
+                it[Keys.TURN_SERVER_PASS] = config.password
+            } else {
+                it.remove(Keys.TURN_SERVER_URL)
+                it.remove(Keys.TURN_SERVER_USER)
+                it.remove(Keys.TURN_SERVER_PASS)
+            }
         }
     }
 
