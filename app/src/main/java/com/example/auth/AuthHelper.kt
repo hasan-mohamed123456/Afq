@@ -13,7 +13,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -52,7 +51,16 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
 
 private fun resolveDefaultWebClientId(context: Context): String? =
     runCatching {
-        context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
+        val resId = context.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            context.packageName
+        )
+        if (resId == 0) {
+            null
+        } else {
+            context.getString(resId).takeIf { it.isNotBlank() }
+        }
     }.getOrNull()
 
 @Suppress("DEPRECATION")
