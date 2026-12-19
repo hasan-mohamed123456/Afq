@@ -17,6 +17,8 @@ import com.example.data.model.SocialPost
 import com.example.data.model.SocialStory
 import com.example.data.model.StatusUpdate
 import com.example.data.model.UserProfile
+import com.example.data.network.WebSocketCallStateEvent
+import com.example.data.network.WebSocketIncomingCallRing
 import com.example.data.network.WebSocketIncomingMessage
 import com.example.data.preferences.ThemePreferences
 import com.google.firebase.Timestamp
@@ -206,7 +208,7 @@ class LocalChatDataSource(
             contactUid = uid,
             handle = clean,
             displayName = displayName,
-            about = "جهة اتصال محلية (تتطلب WebSocket أو حساباً سحابياً للتراسل المباشر)",
+            about = "متاح للتراسل والمكالمات عبر WebSocket المجاني",
             blocked = false,
             createdAt = Timestamp.now(),
             updatedAt = Timestamp.now()
@@ -260,31 +262,41 @@ class LocalChatDataSource(
         userProfile: UserProfile,
         contact: Contact
     ): Result<String> {
-        val pair = listOf(userProfile.uid, contact.contactUid).sorted()
-        val chatId = "dm_${pair[0]}_${pair[1]}"
-        if (chatsFlow.value.none { it.id == chatId }) {
-            val now = Timestamp.now()
-            val chat = ChatThread(
-                id = chatId,
-                chatType = "direct",
-                memberUids = listOf(userProfile.uid, contact.contactUid),
-                memberNames = mapOf(
-                    userProfile.uid to userProfile.displayName.ifBlank { "أنا" },
-                    contact.contactUid to contact.displayName
-                ),
-                createdBy = userProfile.uid,
-                lastMessageText = "بدأت المحادثة",
-                lastMessageSenderId = userProfile.uid,
-                lastMessageType = "system",
-                lastMessageAt = now,
-                unreadCounts = mapOf(userProfile.uid to 0L, contact.contactUid to 0L),
-                createdAt = now,
-                updatedAt = now
-            )
-            chatsFlow.value = chatsFlow.value + chat
-            persistChats()
+        val myHandle = userProfile.handle.trim().lowercase().removePrefix("@")
+        val peerHandle = contact.handle.trim().lowercase().removePrefix("@")
+        val legacyPair = listOf(userProfile.uid, contact.contactUid).sorted()
+        val legacyChatId = "dm_${legacyPair[0]}_${legacyPair[1]}"
+        val canonicalChatId = if (myHandle.isNotBlank() && peerHandle.isNotBlank()) {
+            val hPair = listOf(myHandle, peerHandle).sorted()
+            "dm_h_${hPair[0]}_${hPair[1]}"
+        } else {
+            legacyChatId
         }
-        return Result.success(chatId)
+        val existing = chatsFlow.value.firstOrNull { it.id == canonicalChatId || it.id == legacyChatId }
+        if (existing != null) {
+            return Result.success(existing.id)
+        }
+        val now = Timestamp.now()
+        val chat = ChatThread(
+            id = canonicalChatId,
+            chatType = "direct",
+            memberUids = listOf(userProfile.uid, contact.contactUid),
+            memberNames = mapOf(
+                userProfile.uid to userProfile.displayName.ifBlank { "أنا" },
+                contact.contactUid to contact.displayName
+            ),
+            createdBy = userProfile.uid,
+            lastMessageText = "بدأت المحادثة",
+            lastMessageSenderId = userProfile.uid,
+            lastMessageType = "system",
+            lastMessageAt = now,
+            unreadCounts = mapOf(userProfile.uid to 0L, contact.contactUid to 0L),
+            createdAt = now,
+            updatedAt = now
+        )
+        chatsFlow.value = chatsFlow.value + chat
+        persistChats()
+        return Result.success(canonicalChatId)
     }
 
     override suspend fun createSecretChat(
@@ -690,16 +702,36 @@ class LocalChatDataSource(
         val currentMap = messagesFlow.value.toMutableMap()
         val existing = currentMap[incoming.chatId].orEmpty()
         if (existing.any { it.id == incoming.id }) return
+
+        val myProfile = profileFlow.value
+        val cleanSenderHandle = incoming.senderHandle.trim().lowercase().removePrefix("@")
+        val peerUid = if (cleanSenderHandle.isNotBlank()) "ws_peer_$cleanSenderHandle" else incoming.senderId
+
+        if (cleanSenderHandle.isNotBlank() && contactsFlow.value.none { it.contactUid == peerUid || it.handle == cleanSenderHandle }) {
+            val newContact = Contact(
+                id = peerUid,
+                contactUid = peerUid,
+                handle = cleanSenderHandle,
+                displayName = incoming.senderName.ifBlank { cleanSenderHandle },
+                about = "متاح للتراسل والمكالمات عبر WebSocket المجاني",
+                blocked = false,
+                createdAt = Timestamp.now(),
+                updatedAt = Timestamp.now()
+            )
+            contactsFlow.value = contactsFlow.value + newContact
+            persistContacts()
+        }
+
         val ts = Timestamp(Date(incoming.timestampMillis))
         val msg = ChatMessage(
             id = incoming.id,
             chatId = incoming.chatId,
-            senderId = incoming.senderId,
+            senderId = peerUid,
             senderName = incoming.senderName,
-            memberUids = listOf(profileFlow.value.uid, incoming.senderId).distinct(),
+            memberUids = listOf(myProfile.uid, peerUid).distinct(),
             messageType = "text",
             text = incoming.text,
-            readBy = listOf(incoming.senderId),
+            readBy = listOf(peerUid),
             createdAt = ts,
             updatedAt = ts
         )
@@ -710,16 +742,42 @@ class LocalChatDataSource(
         messagesFlow.value = currentMap
         persistMessages()
 
-        chatsFlow.value = chatsFlow.value.map { item ->
-            if (item.id == incoming.chatId) {
-                item.copy(
-                    lastMessageText = incoming.text.take(500),
-                    lastMessageSenderId = incoming.senderId,
-                    lastMessageType = "text",
-                    lastMessageAt = ts,
-                    updatedAt = ts
-                )
-            } else item
+        val hasChat = chatsFlow.value.any { it.id == incoming.chatId }
+        if (!hasChat) {
+            val newChat = ChatThread(
+                id = incoming.chatId,
+                chatType = "direct",
+                memberUids = listOf(myProfile.uid, peerUid).distinct(),
+                memberNames = mapOf(
+                    myProfile.uid to myProfile.displayName.ifBlank { "أنا" },
+                    peerUid to incoming.senderName.ifBlank { cleanSenderHandle.ifBlank { "مستخدم" } }
+                ),
+                createdBy = peerUid,
+                lastMessageText = incoming.text.take(500),
+                lastMessageSenderId = peerUid,
+                lastMessageType = "text",
+                lastMessageAt = ts,
+                unreadCounts = mapOf(myProfile.uid to 1L),
+                createdAt = ts,
+                updatedAt = ts
+            )
+            chatsFlow.value = listOf(newChat) + chatsFlow.value
+        } else {
+            chatsFlow.value = chatsFlow.value.map { item ->
+                if (item.id == incoming.chatId) {
+                    val updatedUnread = item.unreadCounts.toMutableMap().apply {
+                        put(myProfile.uid, (this[myProfile.uid] ?: 0L) + 1L)
+                    }
+                    item.copy(
+                        lastMessageText = incoming.text.take(500),
+                        lastMessageSenderId = peerUid,
+                        lastMessageType = "text",
+                        lastMessageAt = ts,
+                        unreadCounts = updatedUnread,
+                        updatedAt = ts
+                    )
+                } else item
+            }
         }
         persistChats()
     }
@@ -936,6 +994,7 @@ class LocalChatDataSource(
         receiverName: String,
         callType: String
     ): Result<CallRecord> {
+        val isSelf = receiverUid == callerProfile.uid
         val call = CallRecord(
             id = "call_${UUID.randomUUID().toString().take(10)}",
             callerId = callerProfile.uid,
@@ -944,7 +1003,7 @@ class LocalChatDataSource(
             receiverName = receiverName.ifBlank { "مستخدم" },
             memberUids = listOf(callerProfile.uid, receiverUid).distinct(),
             callType = if (callType == "video") "video" else "voice",
-            status = "connected",
+            status = if (isSelf) "connected" else "ringing",
             durationSeconds = 0L,
             createdAt = Timestamp.now(),
             updatedAt = Timestamp.now()
@@ -979,6 +1038,66 @@ class LocalChatDataSource(
     }
 
     private val callSignalsFlow = MutableStateFlow<Map<String, List<CallSignal>>>(emptyMap())
+
+    fun recordIncomingWebSocketCallRing(ring: WebSocketIncomingCallRing) {
+        if (callsFlow.value.any { it.id == ring.callId }) return
+        val myProfile = profileFlow.value
+        val cleanHandle = ring.callerHandle.trim().lowercase().removePrefix("@")
+        val peerUid = if (cleanHandle.isNotBlank()) "ws_peer_$cleanHandle" else ring.callerId
+
+        if (cleanHandle.isNotBlank() && contactsFlow.value.none { it.contactUid == peerUid || it.handle == cleanHandle }) {
+            val newContact = Contact(
+                id = peerUid,
+                contactUid = peerUid,
+                handle = cleanHandle,
+                displayName = ring.callerName.ifBlank { cleanHandle },
+                about = "متاح للتراسل والمكالمات عبر WebSocket المجاني",
+                blocked = false,
+                createdAt = Timestamp.now(),
+                updatedAt = Timestamp.now()
+            )
+            contactsFlow.value = contactsFlow.value + newContact
+            persistContacts()
+        }
+
+        val call = CallRecord(
+            id = ring.callId,
+            callerId = peerUid,
+            callerName = ring.callerName,
+            receiverId = myProfile.uid,
+            receiverName = myProfile.displayName.ifBlank { "أنا" },
+            memberUids = listOf(peerUid, myProfile.uid).distinct(),
+            callType = if (ring.callType == "video") "video" else "voice",
+            status = "ringing",
+            durationSeconds = 0L,
+            createdAt = Timestamp(Date(ring.timestampMillis)),
+            updatedAt = Timestamp.now()
+        )
+        callsFlow.value = listOf(call) + callsFlow.value
+        persistCalls()
+    }
+
+    fun recordIncomingWebSocketCallState(evt: WebSocketCallStateEvent) {
+        if (callsFlow.value.none { it.id == evt.callId }) return
+        callsFlow.value = callsFlow.value.map { item ->
+            if (item.id != evt.callId) item else {
+                item.copy(
+                    status = evt.status,
+                    durationSeconds = if (evt.durationSeconds > 0L) evt.durationSeconds else item.durationSeconds,
+                    updatedAt = Timestamp.now()
+                )
+            }
+        }
+        persistCalls()
+    }
+
+    fun recordIncomingWebSocketCallSignal(callId: String, signal: CallSignal) {
+        val map = callSignalsFlow.value.toMutableMap()
+        val existing = map[callId].orEmpty()
+        if (existing.any { it.id == signal.id }) return
+        map[callId] = existing + signal
+        callSignalsFlow.value = map
+    }
 
     override suspend fun deleteCall(callId: String): Result<Unit> {
         callsFlow.value = callsFlow.value.filterNot { it.id == callId }
@@ -1297,7 +1416,14 @@ class LocalChatDataSource(
             val arr = JSONArray(raw)
             List(arr.length()) { i ->
                 val o = arr.getJSONObject(i)
-                val ts = Timestamp(Date(o.optLong("createdAt", System.currentTimeMillis())))
+                val createdAtMs = o.optLong("createdAt", System.currentTimeMillis())
+                val ts = Timestamp(Date(createdAtMs))
+                val rawStatus = o.optString("status", "ended")
+                val safeStatus = if (rawStatus == "ringing" && System.currentTimeMillis() - createdAtMs > 60_000L) {
+                    "missed"
+                } else {
+                    rawStatus
+                }
                 CallRecord(
                     id = o.optString("id"),
                     callerId = o.optString("callerId"),
@@ -1306,7 +1432,7 @@ class LocalChatDataSource(
                     receiverName = o.optString("receiverName"),
                     memberUids = jsonArrayToList(o.optJSONArray("memberUids")),
                     callType = o.optString("callType", "voice"),
-                    status = o.optString("status", "ended"),
+                    status = safeStatus,
                     durationSeconds = o.optLong("durationSeconds", 0L),
                     createdAt = ts,
                     updatedAt = ts

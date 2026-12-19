@@ -1897,4 +1897,187 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("save_turn_server_button").performClick()
         assertEquals("turn:global.relay.metered.ca:80", saved?.url)
     }
+
+    @Test
+    fun `builtin free ntfy websocket parses messages call rings states and signals`() {
+        val client = com.example.data.network.WebSocketChatClient()
+        client.connect(
+            rawUrl = com.example.data.network.WebSocketChatClient.BUILTIN_FREE_WS_URL,
+            userId = "local_u_me",
+            displayName = "حسن",
+            userHandle = "@Hasan_1"
+        )
+        assertEquals(
+            com.example.data.network.WebSocketChatClient.topicForHandle("hasan_1"),
+            com.example.data.network.WebSocketChatClient.topicForHandle("@HASAN_1")
+        )
+
+        val msgs = mutableListOf<com.example.data.network.WebSocketIncomingMessage>()
+        val rings = mutableListOf<com.example.data.network.WebSocketIncomingCallRing>()
+        val states = mutableListOf<com.example.data.network.WebSocketCallStateEvent>()
+        val signals = mutableListOf<com.example.data.network.WebSocketCallSignalEvent>()
+
+        kotlinx.coroutines.runBlocking {
+            val j1 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { client.incomingMessages.collect { msgs.add(it) } }
+            val j2 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { client.incomingCallRings.collect { rings.add(it) } }
+            val j3 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { client.incomingCallStates.collect { states.add(it) } }
+            val j4 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { client.incomingCallSignals.collect { signals.add(it) } }
+
+            // ntfy open/keepalive events must be ignored
+            client.handleIncomingFrame("""{"id":"o1","time":1700000000,"event":"open"}""")
+            client.handleIncomingFrame("""{"id":"k1","time":1700000010,"event":"keepalive"}""")
+
+            // ntfy wrapped DM message from peer
+            val innerMsg = org.json.JSONObject().apply {
+                put("type", "message")
+                put("id", "msg_ntfy_1")
+                put("chatId", "dm_h_ali_hasan_1")
+                put("senderId", "local_peer")
+                put("senderHandle", "ali")
+                put("senderName", "علي")
+                put("text", "مرحباً عبر الخادم المجاني!")
+                put("timestamp", 1700000020000L)
+            }.toString()
+            val ntfyMsg = org.json.JSONObject().apply {
+                put("id", "n1")
+                put("event", "message")
+                put("message", innerMsg)
+            }.toString()
+            client.handleIncomingFrame(ntfyMsg)
+
+            // ntfy wrapped call ring
+            val innerRing = org.json.JSONObject().apply {
+                put("type", "call_ring")
+                put("id", "ring_c1")
+                put("callId", "call_c1")
+                put("senderId", "local_peer")
+                put("senderHandle", "ali")
+                put("senderName", "علي")
+                put("callType", "video")
+                put("timestamp", 1700000030000L)
+            }.toString()
+            client.handleIncomingFrame(
+                org.json.JSONObject().apply { put("event", "message"); put("message", innerRing) }.toString()
+            )
+
+            // ntfy wrapped call signal + state
+            val innerSig = org.json.JSONObject().apply {
+                put("type", "call_signal")
+                put("id", "sig_1")
+                put("callId", "call_c1")
+                put("senderId", "local_peer")
+                put("senderHandle", "ali")
+                put("signalType", "offer")
+                put("sdp", "v=0\r\nsdp")
+            }.toString()
+            client.handleIncomingFrame(
+                org.json.JSONObject().apply { put("event", "message"); put("message", innerSig) }.toString()
+            )
+
+            val innerState = org.json.JSONObject().apply {
+                put("type", "call_state")
+                put("id", "st_1")
+                put("callId", "call_c1")
+                put("senderId", "local_peer")
+                put("senderHandle", "ali")
+                put("status", "connected")
+            }.toString()
+            client.handleIncomingFrame(
+                org.json.JSONObject().apply { put("event", "message"); put("message", innerState) }.toString()
+            )
+
+            j1.cancel(); j2.cancel(); j3.cancel(); j4.cancel()
+        }
+
+        assertEquals(1, msgs.size)
+        assertEquals("ali", msgs[0].senderHandle)
+        assertEquals("مرحباً عبر الخادم المجاني!", msgs[0].text)
+        assertEquals(1, rings.size)
+        assertEquals("video", rings[0].callType)
+        assertEquals(1, signals.size)
+        assertEquals("offer", signals[0].signal.type)
+        assertEquals(1, states.size)
+        assertEquals("connected", states[0].status)
+        client.close()
+    }
+
+    @Test
+    fun `local data source creates canonical dm chat and records incoming websocket messages and calls`() = kotlinx.coroutines.runBlocking {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = com.example.data.preferences.ThemePreferences(ctx)
+        val hasan = UserProfile(uid = "local_hasan_t", displayName = "حسن", handle = "hasan_t")
+        val ds = com.example.data.local.LocalChatDataSource(ctx, prefs, hasan)
+
+        val peerContact = ds.addContactByHandle("@ali_t").getOrThrow()
+        val dmId = ds.getOrCreateDirectChat(hasan, peerContact).getOrThrow()
+        assertEquals("dm_h_ali_t_hasan_t", dmId)
+
+        // Simulate message arriving for a new contact not yet in chats
+        ds.recordIncomingWebSocketMessage(
+            com.example.data.network.WebSocketIncomingMessage(
+                id = "ws_m_99",
+                chatId = "dm_h_hasan_t_zainab_t",
+                senderId = "remote_z",
+                senderName = "زينب",
+                text = "وصلت رسالتك أونلاين!",
+                timestampMillis = System.currentTimeMillis(),
+                senderHandle = "zainab_t"
+            )
+        )
+        val chats = ds.observeChats(hasan.uid).first()
+        assertTrue(chats.any { it.id == "dm_h_hasan_t_zainab_t" && it.lastMessageText == "وصلت رسالتك أونلاين!" })
+
+        ds.recordIncomingWebSocketCallRing(
+            com.example.data.network.WebSocketIncomingCallRing(
+                callId = "call_ws_1",
+                callerId = "remote_z",
+                callerHandle = "zainab_t",
+                callerName = "زينب",
+                callType = "voice",
+                timestampMillis = System.currentTimeMillis()
+            )
+        )
+        assertEquals("ringing", ds.observeCalls(hasan.uid).first().first { it.id == "call_ws_1" }.status)
+        ds.recordIncomingWebSocketCallState(
+            com.example.data.network.WebSocketCallStateEvent(
+                callId = "call_ws_1",
+                senderId = "remote_z",
+                senderHandle = "zainab_t",
+                status = "connected"
+            )
+        )
+        assertEquals("connected", ds.observeCalls(hasan.uid).first().first { it.id == "call_ws_1" }.status)
+    }
+
+    @Test
+    fun `settings websocket dialog offers one tap builtin free server preset`() {
+        var savedUrl: String? = null
+        var savedEnabled = false
+        composeRule.setContent {
+            WatsChatTheme {
+                com.example.ui.screens.WebSocketConfigDialog(
+                    initialUrl = "",
+                    initialEnabled = false,
+                    statusInfo = com.example.data.network.WebSocketStatusInfo(),
+                    onDismiss = {},
+                    onSave = { url, enabled ->
+                        savedUrl = url
+                        savedEnabled = enabled
+                    }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("use_builtin_free_ws_button").performClick()
+        composeRule.onNodeWithTag("save_websocket_button").performClick()
+        assertEquals(com.example.data.network.WebSocketChatClient.BUILTIN_FREE_WS_URL, savedUrl)
+        assertTrue(savedEnabled)
+    }
+
+    @Test
+    fun `google auth fallback helper recognizes signing and developer configuration errors`() {
+        assertTrue(com.example.auth.shouldFallbackToGoogleWebOAuth("Developer console not set up [10]"))
+        assertTrue(com.example.auth.shouldFallbackToGoogleWebOAuth("Error 28444: Caller not whitelisted"))
+        assertTrue(com.example.auth.shouldFallbackToGoogleWebOAuth("SHA-1 signature mismatch"))
+        org.junit.Assert.assertFalse(com.example.auth.shouldFallbackToGoogleWebOAuth(""))
+    }
 }

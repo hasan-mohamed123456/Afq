@@ -86,6 +86,8 @@ import com.example.data.model.QuickNoteEntry
 import com.example.data.model.SmartDndMode
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
+import com.example.data.network.WebSocketStatus
+import com.example.data.network.WebSocketStatusInfo
 import com.example.ui.components.LiquidGlassSubMenuPill
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.MessageStatusTicks
@@ -121,6 +123,7 @@ fun ChatsListScreen(
     onToggleArchive: (ChatThread) -> Unit,
     onOpenDrawer: () -> Unit = {},
     isCloudBacked: Boolean = false,
+    webSocketStatus: WebSocketStatusInfo = WebSocketStatusInfo(),
     onRetry: () -> Unit = {}
 ) {
     val watsColors = LocalWatsChatColors.current
@@ -175,12 +178,15 @@ fun ChatsListScreen(
                         color = watsColors.onTopBar
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val isWsConnected = webSocketStatus.status == WebSocketStatus.CONNECTED
+                        val isWsConnecting = webSocketStatus.status == WebSocketStatus.CONNECTING ||
+                            webSocketStatus.status == WebSocketStatus.RECONNECTING
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isCloudBacked) {
+                                    if (isCloudBacked || isWsConnected) {
                                         MaterialTheme.colorScheme.secondary.copy(alpha = liveDotAlpha)
                                     } else {
                                         MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f)
@@ -188,8 +194,14 @@ fun ChatsListScreen(
                                 )
                         )
                         Spacer(modifier = Modifier.width(6.dp))
+                        val statusText = when {
+                            isCloudBacked -> "متصل الآن • مزامنة سحابية"
+                            isWsConnected -> "متصل أونلاين • WebSocket مجاني"
+                            isWsConnecting -> "جارٍ الاتصال بـ WebSocket المجاني..."
+                            else -> "وضع محلي • غير متصل سحابياً"
+                        }
                         Text(
-                            text = if (isCloudBacked) "متصل الآن • مزامنة سحابية" else "وضع محلي • غير متصل سحابياً",
+                            text = statusText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

@@ -437,9 +437,16 @@ fun SettingsAndProfileScreen(
                     headlineContent = { Text("خادم الدردشة المباشرة (WebSocket)") },
                     supportingContent = {
                         val stateText = if (webSocketEnabled && webSocketUrl.isNotBlank()) {
-                            "${webSocketStatus.status.labelAr} — $webSocketUrl"
+                            val labelUrl = if (com.example.data.network.WebSocketChatClient.isBuiltinFreeUrl(webSocketUrl)) {
+                                "خادم أفق المجاني (ntfy.sh)"
+                            } else {
+                                webSocketUrl
+                            }
+                            "${webSocketStatus.status.labelAr} — $labelUrl"
+                        } else if (!isCloudBacked && webSocketStatus.status == WebSocketStatus.CONNECTED) {
+                            "${webSocketStatus.status.labelAr} — تلقائي"
                         } else {
-                            "غير مفعّل — اضغط لإعداد رابط خادم wss:// أو ws://"
+                            "غير مفعّل — اضغط لاختيار الخادم المجاني أو رابط wss://"
                         }
                         Text(stateText)
                     },
@@ -967,6 +974,7 @@ fun WebSocketConfigDialog(
     onDismiss: () -> Unit,
     onSave: (url: String, enabled: Boolean) -> Unit
 ) {
+    val builtinUrl = com.example.data.network.WebSocketChatClient.BUILTIN_FREE_WS_URL
     var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
     var enabledSwitch by remember(initialEnabled) { mutableStateOf(initialEnabled) }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -975,7 +983,10 @@ fun WebSocketConfigDialog(
         onDismissRequest = onDismiss,
         title = { Text("إعدادات خادم WebSocket") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = "الحالة الحالية: ${statusInfo.status.labelAr}",
                     style = MaterialTheme.typography.labelLarge,
@@ -992,14 +1003,26 @@ fun WebSocketConfigDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+                OutlinedButton(
+                    onClick = {
+                        urlInput = builtinUrl
+                        enabledSwitch = true
+                        validationError = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("use_builtin_free_ws_button")
+                ) {
+                    Text("استخدام الخادم المجاني المدمج (ntfy.sh أونلاين)")
+                }
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = {
                         urlInput = it
                         validationError = null
                     },
-                    label = { Text("رابط الخادم (wss:// أو ws://)") },
-                    placeholder = { Text("wss://chat.example.com/ws") },
+                    label = { Text("رابط الخادم (wss:// أو builtin://)") },
+                    placeholder = { Text(builtinUrl) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1021,7 +1044,7 @@ fun WebSocketConfigDialog(
                     )
                 }
                 Text(
-                    text = "ملاحظة: خوادم الاختبار مثل wss://echo.websocket.org تعيد رسائلك لجهازك فقط ولا توصلها لأصدقائك. للمراسلة الحقيقية بين المستخدمين استخدم حساب Google (Firestore) أو خادم WebSocket مخصّص للمحادثات.",
+                    text = "يعمل الخادم المجاني المدمج (ntfy.sh) تلقائياً لتوصيل الرسائل والمكالمات أونلاين بين أجهزة التسجيل العادي باستخدام معرّفك @handle (السجل يُحفظ على جهازك).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1038,8 +1061,11 @@ fun WebSocketConfigDialog(
             Button(
                 onClick = {
                     val trimmed = urlInput.trim()
-                    if (enabledSwitch && !trimmed.startsWith("ws://", true) && !trimmed.startsWith("wss://", true)) {
-                        validationError = "أدخل رابطاً صحيحاً يبدأ بـ wss:// أو ws://"
+                    val validUrl = com.example.data.network.WebSocketChatClient.isBuiltinFreeUrl(trimmed) ||
+                        trimmed.startsWith("ws://", true) ||
+                        trimmed.startsWith("wss://", true)
+                    if (enabledSwitch && !validUrl) {
+                        validationError = "أدخل رابطاً يبدأ بـ wss:// أو ws:// أو اختر الخادم المجاني المدمج"
                         return@Button
                     }
                     onSave(trimmed, enabledSwitch)

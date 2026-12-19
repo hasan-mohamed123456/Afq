@@ -134,6 +134,7 @@ import com.example.data.model.ThemeMode
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.network.WebSocketChatClient
+import com.example.data.network.WebSocketStatus
 import com.example.data.preferences.ThemePreferences
 import com.example.ui.auth.AuthMode
 import com.example.ui.auth.AuthScreen
@@ -387,15 +388,54 @@ private fun AuthenticatedWatsChatShell(
     }
 
     val profile = (userProfileState as? UiState.Success)?.data
-    LaunchedEffect(webSocketEnabled, webSocketUrl, currentUserId, profile?.displayName) {
-        if (webSocketEnabled && webSocketUrl.isNotBlank()) {
+    val effectiveWsUrl = when {
+        webSocketUrl.isNotBlank() -> webSocketUrl
+        localSessionProfile != null -> WebSocketChatClient.BUILTIN_FREE_WS_URL
+        else -> ""
+    }
+    val effectiveWsEnabled = when {
+        webSocketUrl.isNotBlank() -> webSocketEnabled
+        localSessionProfile != null -> true
+        else -> false
+    }
+    val activeUserHandle = profile?.handle ?: localSessionProfile?.handle.orEmpty()
+    val activeUserName = profile?.displayName ?: localSessionProfile?.displayName ?: "أنا"
+
+    LaunchedEffect(effectiveWsEnabled, effectiveWsUrl, currentUserId, activeUserName, activeUserHandle) {
+        if (effectiveWsEnabled && effectiveWsUrl.isNotBlank()) {
             webSocketClient.connect(
-                rawUrl = webSocketUrl,
+                rawUrl = effectiveWsUrl,
                 userId = currentUserId,
-                displayName = profile?.displayName ?: localSessionProfile?.displayName ?: "أنا"
+                displayName = activeUserName,
+                userHandle = activeUserHandle
             )
         } else {
             webSocketClient.disconnect()
+        }
+    }
+
+    LaunchedEffect(dataSource, webSocketClient) {
+        if (dataSource is LocalChatDataSource) {
+            launch {
+                webSocketClient.incomingMessages.collect { incoming ->
+                    dataSource.recordIncomingWebSocketMessage(incoming)
+                }
+            }
+            launch {
+                webSocketClient.incomingCallRings.collect { ring ->
+                    dataSource.recordIncomingWebSocketCallRing(ring)
+                }
+            }
+            launch {
+                webSocketClient.incomingCallStates.collect { evt ->
+                    dataSource.recordIncomingWebSocketCallState(evt)
+                }
+            }
+            launch {
+                webSocketClient.incomingCallSignals.collect { evt ->
+                    dataSource.recordIncomingWebSocketCallSignal(evt.callId, evt.signal)
+                }
+            }
         }
     }
 
@@ -428,6 +468,34 @@ private fun AuthenticatedWatsChatShell(
     val totalUnreadChats = remember(chatsList, currentUserId) {
         chatsList.count {
             currentUserId !in it.archivedBy && it.unreadCountFor(currentUserId) > 0
+        }
+    }
+
+    fun resolvePeerHandleForCall(peerUid: String): String =
+        contactsList.firstOrNull { it.contactUid == peerUid }?.handle?.takeIf { it.isNotBlank() }
+            ?: peerUid.takeIf { it.startsWith("ws_peer_") }?.removePrefix("ws_peer_")
+            ?: ""
+
+    fun startCallWithRelay(
+        callerProfile: UserProfile,
+        receiverUid: String,
+        receiverName: String,
+        callType: String
+    ) {
+        mainViewModel.startCall(callerProfile, receiverUid, receiverName, callType) { startedCall ->
+            if (!mainViewModel.isCloudBacked && receiverUid != currentUserId) {
+                val peerHandle = resolvePeerHandleForCall(receiverUid)
+                if (peerHandle.isNotBlank()) {
+                    webSocketClient.sendCallRing(
+                        callId = startedCall.id,
+                        callerId = currentUserId,
+                        callerHandle = activeUserHandle,
+                        callerName = activeUserName,
+                        callType = startedCall.callType,
+                        targetHandle = peerHandle
+                    )
+                }
+            }
         }
     }
 
@@ -966,6 +1034,7 @@ private fun AuthenticatedWatsChatShell(
                                             scope.launch { drawerState.open() }
                                         },
                                         isCloudBacked = mainViewModel.isCloudBacked,
+                                        webSocketStatus = webSocketStatus,
                                         onRetry = mainViewModel::retryInitialization
                                     )
 
@@ -995,7 +1064,7 @@ private fun AuthenticatedWatsChatShell(
                                         },
                                         onStartCall = { receiverUid, receiverName, callType ->
                                             val p = profile ?: return@ContactsScreen
-                                            mainViewModel.startCall(p, receiverUid, receiverName, callType)
+                                            startCallWithRelay(p, receiverUid, receiverName, callType)
                                         },
                                         onToggleBlock = mainViewModel::toggleBlockContact,
                                         onDeleteContact = mainViewModel::deleteContact,
@@ -1043,7 +1112,7 @@ private fun AuthenticatedWatsChatShell(
                                         },
                                         onRedial = { receiverUid, receiverName, callType ->
                                             val p = profile ?: return@CallsScreen
-                                            mainViewModel.startCall(p, receiverUid, receiverName, callType)
+                                            startCallWithRelay(p, receiverUid, receiverName, callType)
                                         },
                                         onDeleteCall = mainViewModel::deleteCall
                                     )
@@ -1349,8 +1418,8 @@ private fun AuthenticatedWatsChatShell(
                             hidePreviewWhenLocked = hidePreviewWhenLocked,
                             hasAppLockPin = !appLockPin.isNullOrBlank(),
                             customStickersCount = customStickers.size,
-                            webSocketUrl = webSocketUrl,
-                            webSocketEnabled = webSocketEnabled,
+                            webSocketUrl = effectiveWsUrl,
+                            webSocketEnabled = effectiveWsEnabled,
                             webSocketStatus = webSocketStatus,
                             isCloudBacked = mainViewModel.isCloudBacked,
                             isBusy = isActionBusy,
@@ -1469,8 +1538,8 @@ private fun AuthenticatedWatsChatShell(
                             contacts = contactsList,
                             availableChats = chatsList.filter { it.id != chatId },
                             customStickers = customStickers,
-                            webSocketUrl = webSocketUrl,
-                            webSocketEnabled = webSocketEnabled,
+                            webSocketUrl = effectiveWsUrl,
+                            webSocketEnabled = effectiveWsEnabled,
                             isCloudBacked = mainViewModel.isCloudBacked,
                             smartDndMode = smartDndMode,
                             vaultPasscode = vaultPasscode,
@@ -1494,7 +1563,7 @@ private fun AuthenticatedWatsChatShell(
                             onBack = { navController.popBackStack() },
                             onStartCall = { receiverUid, receiverName, callType ->
                                 val p = profile ?: return@ChatDetailScreen
-                                mainViewModel.startCall(p, receiverUid, receiverName, callType)
+                                startCallWithRelay(p, receiverUid, receiverName, callType)
                             }
                         )
                     }
@@ -1560,15 +1629,39 @@ private fun AuthenticatedWatsChatShell(
     }
 
     activeCall?.let { call ->
+        val peerUid = if (call.callerId == currentUserId) call.receiverId else call.callerId
+        val peerHandle = resolvePeerHandleForCall(peerUid)
         ActiveCallDialog(
             call = call,
             currentUserId = currentUserId,
             isCloudBacked = mainViewModel.isCloudBacked,
+            isWebSocketConnected = webSocketStatus.status == WebSocketStatus.CONNECTED,
             protectCallIp = unifiedPrivacyConfig.protectCallIp,
             turnServerConfig = turnServerConfig,
             observeCallSignals = mainViewModel::observeCallSignals,
-            sendCallSignal = mainViewModel::sendCallSignal,
+            sendCallSignal = { callId, signal ->
+                val res = mainViewModel.sendCallSignal(callId, signal)
+                if (!mainViewModel.isCloudBacked && peerHandle.isNotBlank()) {
+                    webSocketClient.sendCallSignal(
+                        callId = callId,
+                        signal = signal,
+                        senderHandle = activeUserHandle,
+                        targetHandle = peerHandle
+                    )
+                }
+                res
+            },
             onEndCall = { duration ->
+                if (!mainViewModel.isCloudBacked && peerHandle.isNotBlank()) {
+                    webSocketClient.sendCallState(
+                        callId = call.id,
+                        senderId = currentUserId,
+                        senderHandle = activeUserHandle,
+                        status = "ended",
+                        durationSeconds = duration,
+                        targetHandle = peerHandle
+                    )
+                }
                 mainViewModel.endActiveCall(duration)
             }
         )
@@ -1576,10 +1669,33 @@ private fun AuthenticatedWatsChatShell(
 
     if (activeCall == null) {
         incomingCall?.let { incoming ->
+            val peerHandle = resolvePeerHandleForCall(incoming.callerId)
             IncomingCallDialog(
                 call = incoming,
-                onAccept = { mainViewModel.acceptIncomingCall(incoming) },
-                onDecline = { mainViewModel.declineIncomingCall(incoming) }
+                onAccept = {
+                    if (!mainViewModel.isCloudBacked && peerHandle.isNotBlank()) {
+                        webSocketClient.sendCallState(
+                            callId = incoming.id,
+                            senderId = currentUserId,
+                            senderHandle = activeUserHandle,
+                            status = "connected",
+                            targetHandle = peerHandle
+                        )
+                    }
+                    mainViewModel.acceptIncomingCall(incoming)
+                },
+                onDecline = {
+                    if (!mainViewModel.isCloudBacked && peerHandle.isNotBlank()) {
+                        webSocketClient.sendCallState(
+                            callId = incoming.id,
+                            senderId = currentUserId,
+                            senderHandle = activeUserHandle,
+                            status = "missed",
+                            targetHandle = peerHandle
+                        )
+                    }
+                    mainViewModel.declineIncomingCall(incoming)
+                }
             )
         }
     }

@@ -13,6 +13,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -49,15 +50,10 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun resolveDefaultWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId == 0) return null
-    return try {
-        context.getString(resId).takeIf { it.isNotBlank() }
-    } catch (_: Exception) {
-        null
-    }
-}
+private fun resolveDefaultWebClientId(context: Context): String? =
+    runCatching {
+        context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
+    }.getOrNull()
 
 @Suppress("DEPRECATION")
 fun getAppSigningSha1(context: Context): String? = try {
@@ -154,6 +150,9 @@ fun shouldFallbackToGoogleWebOAuth(errorMessage: String?): Boolean {
         msg.contains("[16]") ||
         msg.contains("developer", ignoreCase = true) ||
         msg.contains("blocked", ignoreCase = true) ||
+        msg.contains("whitelist", ignoreCase = true) ||
+        msg.contains("signature", ignoreCase = true) ||
+        msg.contains("fingerprint", ignoreCase = true) ||
         msg.contains("provider", ignoreCase = true) ||
         msg.contains("no credential", ignoreCase = true) ||
         msg.contains("not available", ignoreCase = true) ||
@@ -170,8 +169,14 @@ private suspend fun signInWithGoogleWebOAuth(
 ) {
     val pending = auth.pendingAuthResult
     if (pending != null) {
-        pending.await()
-        return
+        try {
+            pending.await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Clear/ignore stale failed pending OAuth result and start fresh browser flow
+        }
+        if (auth.currentUser != null) return
     }
     val provider = OAuthProvider.newBuilder("google.com", auth).apply {
         setScopes(listOf("email", "profile"))
@@ -199,18 +204,23 @@ private fun mapGoogleAuthError(context: Context, e: Exception): String {
             authCode == "ERROR_USER_CANCELLED" ||
             rawMsg.contains("canceled", ignoreCase = true) ||
             rawMsg.contains("cancelled", ignoreCase = true) ->
-            "تم إلغاء نافذة تسجيل الدخول عبر Google. يمكنك المحاولة مجدداً أو استخدام الدخول الفوري."
+            "تم إلغاء نافذة تسجيل الدخول عبر Google. يمكنك المحاولة مجدداً أو استخدام الدخول العادي (متصل بـ WebSocket)."
         authCode == "ERROR_WEB_CONTEXT_ALREADY_PRESENTED" ->
             "نافذة تسجيل الدخول مفتوحة بالفعل، يرجى إتمامها أولاً."
         rawMsg.contains("ActivityNotFoundException", ignoreCase = true) ||
             rawMsg.contains("browser", ignoreCase = true) ->
             "لم يتم العثور على متصفح لإتمام تسجيل الدخول عبر Google. ثبّت Chrome وأعد المحاولة."
-        rawMsg.contains("28444") || rawMsg.contains("28436") || rawMsg.contains("[10]") || rawMsg.contains("developer", ignoreCase = true) -> {
-            val shaNote = if (!sha1.isNullOrBlank()) "\nSHA-1: $sha1" else ""
-            "فشلت نافذة Google السريعة بسبب بصمة التوقيع SHA-1. جرّب زر «الدخول عبر المتصفح» بالأسفل.$shaNote"
+        rawMsg.contains("28444") ||
+            rawMsg.contains("28436") ||
+            rawMsg.contains("[10]") ||
+            rawMsg.contains("developer", ignoreCase = true) ||
+            rawMsg.contains("whitelist", ignoreCase = true) ||
+            rawMsg.contains("signature", ignoreCase = true) -> {
+            val shaNote = if (!sha1.isNullOrBlank()) "\nبصمة هذا البناء SHA-1: $sha1" else ""
+            "توقيع APK/AAB الجديد يختلف عن SHA-1 المسجل في Firebase. أضف البصمة في Firebase Console أو اضغط «دخول Google عبر المتصفح».$shaNote"
         }
         else -> e.localizedMessage?.takeIf { it.isNotBlank() }
-            ?: "تعذر إتمام تسجيل الدخول عبر Google حالياً. جرّب زر «الدخول عبر المتصفح» بالأسفل."
+            ?: "تعذر إتمام تسجيل الدخول عبر Google حالياً. جرّب زر «دخول Google عبر المتصفح» بالأسفل."
     }
 }
 
@@ -223,7 +233,7 @@ fun onGoogleWebOAuthClicked(
     pendingAutoSignInJob: Job? = null
 ) {
     val auth = safeFirebaseAuth(context) ?: run {
-        onAuthError("خدمة المصادقة السحابية غير متاحة في هذه النسخة، يمكنك استخدام الدخول الفوري.")
+        onAuthError("خدمة المصادقة السحابية غير متاحة في هذه النسخة، يمكنك استخدام الدخول العادي عبر WebSocket.")
         return
     }
     val activity = context.findActivity() ?: run {
@@ -268,7 +278,7 @@ fun onGoogleSignInClicked(
     pendingAutoSignInJob: Job? = null
 ) {
     val auth = safeFirebaseAuth(context) ?: run {
-        onAuthError("خدمة المصادقة السحابية غير متاحة في هذه النسخة، يمكنك استخدام الدخول الفوري.")
+        onAuthError("خدمة المصادقة السحابية غير متاحة في هذه النسخة، يمكنك استخدام الدخول العادي عبر WebSocket.")
         return
     }
     val activity = context.findActivity() ?: run {
@@ -281,7 +291,13 @@ fun onGoogleSignInClicked(
             pendingAutoSignInJob?.cancelAndJoin()
             // Check if a previous Google Web OAuth attempt already completed
             auth.pendingAuthResult?.let { pending ->
-                pending.await()
+                try {
+                    pending.await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Ignore stale failed pending attempt
+                }
                 if (auth.currentUser != null) {
                     onAuthSuccess()
                     return@launch
@@ -291,7 +307,11 @@ fun onGoogleSignInClicked(
             if (clientId.isNullOrBlank()) {
                 Log.w("Auth", "default_web_client_id missing; using Firebase Google Web OAuth directly")
                 signInWithGoogleWebOAuth(activity, auth)
-                onAuthSuccess()
+                if (auth.currentUser != null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError("لم يكتمل تسجيل الدخول عبر Google، أعد المحاولة.")
+                }
                 return@launch
             }
             val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -315,11 +335,19 @@ fun onGoogleSignInClicked(
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
+                if (auth.currentUser != null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError("تعذر تثبيت جلسة Google، أعد المحاولة.")
+                }
             } else {
                 Log.w("Auth", "Unexpected credential type; attempting Firebase Google Web OAuth fallback")
                 signInWithGoogleWebOAuth(activity, auth)
-                onAuthSuccess()
+                if (auth.currentUser != null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError("لم يكتمل تسجيل الدخول عبر Google، أعد المحاولة.")
+                }
             }
         } catch (e: GetCredentialCancellationException) {
             val detail = e.message.orEmpty()
@@ -340,13 +368,17 @@ fun onGoogleSignInClicked(
                     onAuthError(mapGoogleAuthError(context, webEx))
                 }
             } else {
-                onAuthCancelled("تم إغلاق نافذة Google. إذا لم تفتح القائمة أو لم يعمل الدخول، اضغط «الدخول عبر المتصفح».")
+                onAuthCancelled("تم إغلاق نافذة Google (قد يكون بسبب اختلاف بصمة SHA-1 عند بناء APK/AAB). جرّب «دخول Google عبر المتصفح» أو انسخ SHA-1.")
             }
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google credentials in CredentialManager; trying Firebase Web OAuth fallback", e)
             try {
                 signInWithGoogleWebOAuth(activity, auth)
-                onAuthSuccess()
+                if (auth.currentUser != null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError("لم يكتمل تسجيل الدخول عبر Google، أعد المحاولة.")
+                }
             } catch (webEx: CancellationException) {
                 throw webEx
             } catch (webEx: Exception) {
@@ -359,7 +391,11 @@ fun onGoogleSignInClicked(
             Log.w("Auth", "GetCredentialException (${e.type}): ${e.message}; trying Firebase Web OAuth fallback", e)
             try {
                 signInWithGoogleWebOAuth(activity, auth)
-                onAuthSuccess()
+                if (auth.currentUser != null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError("لم يكتمل تسجيل الدخول عبر Google، أعد المحاولة.")
+                }
             } catch (webEx: CancellationException) {
                 throw webEx
             } catch (webEx: Exception) {

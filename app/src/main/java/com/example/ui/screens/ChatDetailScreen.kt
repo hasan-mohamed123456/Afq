@@ -314,12 +314,23 @@ fun ChatDetailScreen(
             viewModel.markRead(chat, messages, readReceiptsEnabled)
         },
         onSendText = { chat, text ->
-            viewModel.sendText(chat, senderDisplayName, text)
+            viewModel.sendText(
+                chatThread = chat,
+                senderName = senderDisplayName,
+                text = text,
+                senderHandle = userProfile?.handle.orEmpty(),
+                contacts = contacts
+            )
             onSaveDraft("")
         },
         onComposerChanged = { text ->
             onSaveDraft(text)
-            viewModel.onComposerTextChanged(senderDisplayName, text)
+            viewModel.onComposerTextChanged(
+                senderName = senderDisplayName,
+                text = text,
+                senderHandle = userProfile?.handle.orEmpty(),
+                contacts = contacts
+            )
         },
         onSaveWebSocketConfig = onSaveWebSocketConfig,
         onPickImage = {
@@ -649,7 +660,8 @@ fun ChatDetailContent(
 
     val chatSubtitle = when {
         !typingIndicator.isNullOrBlank() -> typingIndicator
-        webSocketStatus.status == WebSocketStatus.CONNECTED -> "متصل مباشرة عبر WebSocket"
+        webSocketStatus.status == WebSocketStatus.CONNECTED ->
+            if (webSocketStatus.isBuiltinRelay) "متصل أونلاين • WebSocket مجاني" else "متصل مباشرة عبر WebSocket"
         currentChat?.chatType == "channel" -> "قناة بث • ${currentChat.memberUids.size} مشترك"
         currentChat?.chatType == "secret" -> "🔒 محادثة سرية • ${formatTimerLabel(currentChat.disappearingSeconds)}"
         currentChat?.chatType == "self" -> "الرسائل والملاحظات المحفوظة"

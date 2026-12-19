@@ -301,7 +301,7 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "دخول فوري بضغطة واحدة أو بحسابك الشخصي",
+                    text = "دخول Google السحابي أو الدخول العادي أونلاين عبر WebSocket مجاني",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -391,8 +391,8 @@ fun AuthScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = savedAccounts.firstOrNull()?.let {
-                                "دخول فوري بضغطة واحدة (${it.displayName})"
-                            } ?: "دخول فوري بضغطة واحدة",
+                                "دخول فوري أونلاين (${it.displayName})"
+                            } ?: "دخول فوري أونلاين (WebSocket مجاني)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
@@ -489,8 +489,12 @@ fun AuthScreen(
                     // Always-visible error banner directly below primary actions
                     AnimatedVisibility(visible = errorMessage != null) {
                         val currentErr = errorMessage.orEmpty()
-                        val sha1Value = remember(context, currentErr) {
-                            if (currentErr.contains("SHA-1", ignoreCase = true)) getAppSigningSha1(context) else null
+                        val sha1Value = remember(context, currentErr, showGoogleBrowserHint) {
+                            if (showGoogleBrowserHint || currentErr.contains("SHA-1", ignoreCase = true)) {
+                                getAppSigningSha1(context)
+                            } else {
+                                null
+                            }
                         }
                         ErrorBanner(
                             message = currentErr,
@@ -499,7 +503,7 @@ fun AuthScreen(
                             sha1ToCopy = sha1Value,
                             onCopySha1 = { sha ->
                                 clipboard.setText(AnnotatedString(sha))
-                                errorMessage = "تم نسخ بصمة التوقيع SHA-1 ($sha). أضفها في Firebase أو استخدم زر «الدخول عبر المتصفح»."
+                                errorMessage = "تم نسخ بصمة التوقيع SHA-1 ($sha). أضفها في Firebase عند بناء APK جديد أو اضغط «فتح عبر المتصفح»."
                             }
                         )
                     }

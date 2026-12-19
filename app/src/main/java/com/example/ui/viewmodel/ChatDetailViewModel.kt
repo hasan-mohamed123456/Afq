@@ -165,15 +165,48 @@ class ChatDetailViewModel(
         webSocketClient?.setActiveChat(null, currentUserId, displayName)
     }
 
-    fun onComposerTextChanged(senderName: String, text: String) {
+    private fun resolveTargetHandles(chatThread: ChatThread?, contacts: List<Contact>): List<String> {
+        val chatObj = chatThread ?: (chat.value as? UiState.Success)?.data ?: return emptyList()
+        return chatObj.memberUids
+            .filter { it != currentUserId }
+            .mapNotNull { uid ->
+                contacts.firstOrNull { it.contactUid == uid }?.handle?.takeIf { it.isNotBlank() }
+                    ?: uid.takeIf { it.startsWith("ws_peer_") }?.removePrefix("ws_peer_")
+            }
+            .map { WebSocketChatClient.normalizeHandle(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    fun onComposerTextChanged(
+        senderName: String,
+        text: String,
+        senderHandle: String = "",
+        contacts: List<Contact> = emptyList()
+    ) {
         val client = webSocketClient ?: return
+        val targets = resolveTargetHandles(null, contacts)
         val now = System.currentTimeMillis()
         if (text.isNotBlank() && now - lastTypingSentMillis > 1200L) {
             lastTypingSentMillis = now
-            client.sendTyping(chatId, currentUserId, senderName, isTyping = true)
+            client.sendTyping(
+                chatId = chatId,
+                senderId = currentUserId,
+                senderName = senderName,
+                isTyping = true,
+                senderHandle = senderHandle,
+                targetHandles = targets
+            )
         } else if (text.isBlank() && lastTypingSentMillis != 0L) {
             lastTypingSentMillis = 0L
-            client.sendTyping(chatId, currentUserId, senderName, isTyping = false)
+            client.sendTyping(
+                chatId = chatId,
+                senderId = currentUserId,
+                senderName = senderName,
+                isTyping = false,
+                senderHandle = senderHandle,
+                targetHandles = targets
+            )
         }
     }
 
@@ -191,20 +224,36 @@ class ChatDetailViewModel(
         }
     }
 
-    fun sendText(chatThread: ChatThread, senderName: String, text: String) {
+    fun sendText(
+        chatThread: ChatThread,
+        senderName: String,
+        text: String,
+        senderHandle: String = "",
+        contacts: List<Contact> = emptyList()
+    ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         val reply = _replyingTo.value
         _replyingTo.value = null
         val msgId = UUID.randomUUID().toString()
         lastTypingSentMillis = 0L
-        webSocketClient?.sendTyping(chatThread.id, currentUserId, senderName, isTyping = false)
+        val targets = resolveTargetHandles(chatThread, contacts)
+        webSocketClient?.sendTyping(
+            chatId = chatThread.id,
+            senderId = currentUserId,
+            senderName = senderName,
+            isTyping = false,
+            senderHandle = senderHandle,
+            targetHandles = targets
+        )
         webSocketClient?.sendTextMessage(
             chatId = chatThread.id,
             messageId = msgId,
             senderId = currentUserId,
             senderName = senderName,
-            text = trimmed
+            text = trimmed,
+            senderHandle = senderHandle,
+            targetHandles = targets
         )
         viewModelScope.launch {
             repository.sendMessage(

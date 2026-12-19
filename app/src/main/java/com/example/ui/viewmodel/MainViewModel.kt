@@ -729,7 +729,8 @@ class MainViewModel(
         profile: UserProfile,
         receiverUid: String,
         receiverName: String,
-        callType: String
+        callType: String,
+        onStarted: (CallRecord) -> Unit = {}
     ) {
         viewModelScope.launch {
             repository.startCall(profile, receiverUid, receiverName, callType)
@@ -737,6 +738,7 @@ class MainViewModel(
                     dismissedIncomingCallIds.add(call.id)
                     _incomingCall.value = null
                     _activeCall.value = call
+                    onStarted(call)
                 }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "تعذر بدء المكالمة") }
         }

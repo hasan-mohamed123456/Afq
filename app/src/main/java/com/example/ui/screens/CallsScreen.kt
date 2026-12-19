@@ -342,6 +342,7 @@ fun ActiveCallDialog(
     call: CallRecord,
     currentUserId: String,
     isCloudBacked: Boolean = true,
+    isWebSocketConnected: Boolean = false,
     protectCallIp: Boolean = true,
     turnServerConfig: TurnServerConfig = TurnServerConfig(),
     observeCallSignals: ((String) -> Flow<List<CallSignal>>)? = null,
@@ -351,7 +352,7 @@ fun ActiveCallDialog(
     val context = LocalContext.current
     val peerName = if (call.callerId == currentUserId) call.receiverName else call.callerName
     val isCaller = call.callerId == currentUserId
-    val usesRemoteSignaling = isCloudBacked && call.callerId != call.receiverId
+    val usesRemoteSignaling = (isCloudBacked || isWebSocketConnected) && call.callerId != call.receiverId
     val usesWebRtc = usesRemoteSignaling && observeCallSignals != null && sendCallSignal != null
 
     var permissionsChecked by remember(call.id) { mutableStateOf(!usesWebRtc) }
